@@ -2,6 +2,7 @@ import type React from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   Building2,
+  Database,
   DoorOpen,
   FileText,
   LayoutDashboard,
@@ -139,6 +140,17 @@ const MENU_GROUPS: MenuGroup[] = [
         path: "/maintenance",
         icon: Wrench,
         roles: ["SUPER_ADMIN", "PROPERTY_ADMIN", "STAFF_OPERATIONAL"],
+      },
+    ],
+  },
+  {
+    groupLabel: "CONFIGURATION",
+    items: [
+      {
+        label: "Master Data",
+        path: "/master-data",
+        icon: Database,
+        roles: ["SUPER_ADMIN", "PROPERTY_ADMIN"],
       },
     ],
   },

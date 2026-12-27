@@ -19,6 +19,7 @@ import {
 } from "../schemas/property.schema";
 import type {
   BuildingItem,
+  PropertyItem,
   UnitItem,
   UnitTypeMaster,
 } from "../types/property.types";
@@ -26,7 +27,11 @@ import type {
 interface UnitFormDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  properties?: PropertyItem[];
+  selectedPropertyId?: string;
+  onPropertyChange?: (propertyId: string) => void;
   buildings: BuildingItem[];
+  isBuildingsLoading?: boolean;
   unitTypes: UnitTypeMaster[];
   editingUnit: UnitItem | null;
   onSubmitForm: (values: UnitFormValues) => Promise<void>;
@@ -36,7 +41,11 @@ interface UnitFormDialogProps {
 export function UnitFormDialog({
   open,
   onOpenChange,
+  properties,
+  selectedPropertyId,
+  onPropertyChange,
   buildings,
+  isBuildingsLoading = false,
   unitTypes,
   editingUnit,
   onSubmitForm,
@@ -65,6 +74,7 @@ export function UnitFormDialog({
 
   const [submitError, setSubmitError] = useState<string | null>(null);
   const selectedUnitTypeId = useWatch({ control, name: "unitTypeId" });
+  const showPropertySelect = Boolean(properties && properties.length > 0);
 
   useEffect(() => {
     if (!editingUnit && selectedUnitTypeId) {
@@ -88,7 +98,7 @@ export function UnitFormDialog({
       });
     } else {
       reset({
-        buildingId: buildings[0]?.id ?? "",
+        buildingId: "",
         unitTypeId: unitTypes[0]?.id ?? "",
         unitCode: "",
         floor: 1,
@@ -134,8 +144,9 @@ export function UnitFormDialog({
               : "Tambah Unit Kamar Baru"}
           </DialogTitle>
           <DialogDescription>
-            Pilih Gedung, Tipe Kamar, dan spesifikasi kamar di bawah properti
-            aktif.
+            {showPropertySelect
+              ? "Pilih Properti terlebih dahulu, lalu tentukan Gedung, Tipe Kamar, dan spesifikasi kamar."
+              : "Pilih Gedung, Tipe Kamar, dan spesifikasi kamar di bawah properti aktif."}
           </DialogDescription>
         </DialogHeader>
 
@@ -145,15 +156,43 @@ export function UnitFormDialog({
               {submitError}
             </div>
           )}
+
+          {showPropertySelect && (
+            <div className="space-y-1.5">
+              <Label htmlFor="propertyId">Properti</Label>
+              <select
+                id="propertyId"
+                value={selectedPropertyId ?? ""}
+                disabled={Boolean(editingUnit) || isSubmitting}
+                onChange={(e) => {
+                  onPropertyChange?.(e.target.value);
+                  setValue("buildingId", "");
+                }}
+                className="flex h-8 w-full rounded-lg border border-input bg-background px-2.5 text-sm outline-none focus-visible:border-ring disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {properties?.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.propertyCode} — {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
+
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1.5">
               <Label htmlFor="buildingId">Gedung / Blok (Opsional)</Label>
               <select
                 id="buildingId"
+                disabled={isBuildingsLoading || isSubmitting}
                 {...register("buildingId")}
-                className="flex h-8 w-full rounded-lg border border-input bg-background px-2.5 text-sm outline-none focus-visible:border-ring"
+                className="flex h-8 w-full rounded-lg border border-input bg-background px-2.5 text-sm outline-none focus-visible:border-ring disabled:cursor-not-allowed disabled:opacity-60"
               >
-                <option value="">-- Tanpa Gedung (Langsung Properti) --</option>
+                <option value="">
+                  {isBuildingsLoading
+                    ? "Memuat gedung..."
+                    : "-- Tanpa Gedung (Langsung Properti) --"}
+                </option>
                 {buildings.map((b) => (
                   <option key={b.id} value={b.id}>
                     {b.buildingCode} — {b.name}

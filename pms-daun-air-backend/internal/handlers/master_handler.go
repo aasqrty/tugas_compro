@@ -77,12 +77,21 @@ func parseMasterInput(req MasterRequest) (code string, name string, isActive boo
 	return code, name, isActive
 }
 
+func activeFilterClause(c fiber.Ctx) string {
+	if strings.EqualFold(c.Query("includeInactive"), "true") {
+		return ""
+	}
+	return "WHERE IsActive = 1"
+}
+
 func (h *MasterHandler) GetPropertyTypes(c fiber.Ctx) error {
 	var items []MasterItem
-	err := h.DB.Select(&items, `
+	query := `
 		SELECT PropertyTypeId AS Id, PropertyTypeCode AS Code, PropertyTypeName AS Name, Description, IsActive
-		FROM dbo.PropertyType WHERE IsActive = 1 ORDER BY PropertyTypeId ASC
-	`)
+		FROM dbo.PropertyType ` + activeFilterClause(c) + `
+		ORDER BY PropertyTypeId ASC
+	`
+	err := h.DB.Select(&items, query)
 	if err != nil {
 		log.Println("SQL ERROR Master.GetPropertyTypes:", err)
 		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal memuat tipe properti")
@@ -177,10 +186,12 @@ func (h *MasterHandler) DeletePropertyType(c fiber.Ctx) error {
 
 func (h *MasterHandler) GetUnitTypes(c fiber.Ctx) error {
 	var items []MasterItem
-	err := h.DB.Select(&items, `
+	query := `
 		SELECT UnitTypeId AS Id, UnitTypeCode AS Code, UnitTypeName AS Name, Description, IsActive
-		FROM dbo.UnitType WHERE IsActive = 1 ORDER BY UnitTypeId ASC
-	`)
+		FROM dbo.UnitType ` + activeFilterClause(c) + `
+		ORDER BY UnitTypeId ASC
+	`
+	err := h.DB.Select(&items, query)
 	if err != nil {
 		log.Println("SQL ERROR Master.GetUnitTypes:", err)
 		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal memuat tipe unit")
@@ -286,10 +297,12 @@ func (h *MasterHandler) DeleteUnitType(c fiber.Ctx) error {
 
 func (h *MasterHandler) GetFacilityTypes(c fiber.Ctx) error {
 	var items []MasterItem
-	err := h.DB.Select(&items, `
+	query := `
 		SELECT FacilityTypeId AS Id, FacilityTypeCode AS Code, FacilityTypeName AS Name, Description, IsActive
-		FROM dbo.FacilityType WHERE IsActive = 1 ORDER BY FacilityTypeId ASC
-	`)
+		FROM dbo.FacilityType ` + activeFilterClause(c) + `
+		ORDER BY FacilityTypeId ASC
+	`
+	err := h.DB.Select(&items, query)
 	if err != nil {
 		log.Println("SQL ERROR Master.GetFacilityTypes:", err)
 		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal memuat tipe fasilitas")
@@ -384,15 +397,100 @@ func (h *MasterHandler) DeleteFacilityType(c fiber.Ctx) error {
 
 func (h *MasterHandler) GetComplaintCategories(c fiber.Ctx) error {
 	var items []MasterItem
-	err := h.DB.Select(&items, `
+	query := `
 		SELECT ComplaintCategoryId AS Id, CategoryCode AS Code, CategoryName AS Name, IsActive
-		FROM dbo.ComplaintCategory WHERE IsActive = 1 ORDER BY ComplaintCategoryId ASC
-	`)
+		FROM dbo.ComplaintCategory ` + activeFilterClause(c) + `
+		ORDER BY ComplaintCategoryId ASC
+	`
+	err := h.DB.Select(&items, query)
 	if err != nil {
 		log.Println("SQL ERROR Master.GetComplaintCategories:", err)
 		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal memuat kategori keluhan")
 	}
 	return models.SendSuccess(c, fiber.StatusOK, "Daftar kategori keluhan berhasil dimuat", hydrateMasterItems(items, false), nil)
+}
+
+func (h *MasterHandler) CreateComplaintCategory(c fiber.Ctx) error {
+	var req MasterRequest
+	if err := c.Bind().Body(&req); err != nil {
+		return models.SendError(c, fiber.StatusBadRequest, "INVALID_PAYLOAD", "Format JSON tidak valid")
+	}
+	code, name, isActive := parseMasterInput(req)
+	if code == "" || name == "" {
+		return models.SendError(c, fiber.StatusUnprocessableEntity, "VALIDATION_ERROR", "Kode dan nama kategori keluhan wajib diisi")
+	}
+
+	var newID int64
+	err := h.DB.Get(&newID, `
+		INSERT INTO dbo.ComplaintCategory (CategoryCode, CategoryName, IsActive)
+		OUTPUT INSERTED.ComplaintCategoryId
+		VALUES (@p1, @p2, @p3)
+	`, code, name, isActive)
+	if err != nil {
+		log.Println("SQL ERROR Master.CreateComplaintCategory:", err)
+		return models.SendError(c, fiber.StatusConflict, "CONFLICT", "Gagal membuat kategori keluhan (kode mungkin sudah terdaftar)")
+	}
+
+	return models.SendSuccess(c, fiber.StatusCreated, "Kategori keluhan berhasil dibuat", MasterItem{
+		ID:       StringID(newID),
+		Code:     code,
+		TypeCode: code,
+		Name:     name,
+		TypeName: name,
+		IsActive: isActive,
+	}, nil)
+}
+
+func (h *MasterHandler) UpdateComplaintCategory(c fiber.Ctx) error {
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil {
+		return models.SendError(c, fiber.StatusBadRequest, "INVALID_ID", "ID kategori keluhan tidak valid")
+	}
+	var req MasterRequest
+	if err := c.Bind().Body(&req); err != nil {
+		return models.SendError(c, fiber.StatusBadRequest, "INVALID_PAYLOAD", "Format JSON tidak valid")
+	}
+	code, name, _ := parseMasterInput(req)
+
+	res, err := h.DB.Exec(`
+		UPDATE dbo.ComplaintCategory
+		SET CategoryCode = COALESCE(NULLIF(@p1, ''), CategoryCode),
+		    CategoryName = COALESCE(NULLIF(@p2, ''), CategoryName),
+		    IsActive = COALESCE(@p3, IsActive)
+		WHERE ComplaintCategoryId = @p4
+	`, code, name, req.IsActive, id)
+	if err != nil {
+		log.Println("SQL ERROR Master.UpdateComplaintCategory:", err)
+		return models.SendError(c, fiber.StatusConflict, "CONFLICT", "Gagal memperbarui kategori keluhan")
+	}
+	if rows, _ := res.RowsAffected(); rows == 0 {
+		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Kategori keluhan tidak ditemukan")
+	}
+
+	var item MasterItem
+	_ = h.DB.Get(&item, `
+		SELECT ComplaintCategoryId AS Id, CategoryCode AS Code, CategoryName AS Name, IsActive
+		FROM dbo.ComplaintCategory WHERE ComplaintCategoryId = @p1
+	`, id)
+	item.TypeCode = item.Code
+	item.TypeName = item.Name
+	return models.SendSuccess(c, fiber.StatusOK, "Kategori keluhan berhasil diperbarui", item, nil)
+}
+
+func (h *MasterHandler) DeleteComplaintCategory(c fiber.Ctx) error {
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil {
+		return models.SendError(c, fiber.StatusBadRequest, "INVALID_ID", "ID kategori keluhan tidak valid")
+	}
+	res, err := h.DB.Exec(`UPDATE dbo.ComplaintCategory SET IsActive = 0 WHERE ComplaintCategoryId = @p1`, id)
+	if err != nil {
+		log.Println("SQL ERROR Master.DeleteComplaintCategory:", err)
+		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal menonaktifkan kategori keluhan")
+	}
+	if rows, _ := res.RowsAffected(); rows == 0 {
+		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Kategori keluhan tidak ditemukan")
+	}
+	return models.SendSuccess(c, fiber.StatusOK, "Kategori keluhan berhasil dinonaktifkan", nil, nil)
 }
 
 func (h *MasterHandler) GetExpenseCategories(c fiber.Ctx) error {

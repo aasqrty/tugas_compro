@@ -29,6 +29,7 @@ function getPageTitle(pathname: string, search: string): string {
   if (pathname.startsWith("/expenses")) return "Expenses";
   if (pathname.startsWith("/complaints")) return "Complaints";
   if (pathname.startsWith("/maintenance")) return "Maintenance";
+  if (pathname.startsWith("/master-data")) return "Master Data";
   if (pathname.startsWith("/unauthorized")) return "Unauthorized";
   return "Dashboard";
 }

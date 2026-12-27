@@ -111,6 +111,9 @@ func main() {
 	protected.Delete("/master/facility-types/:id", middleware.RequireRoles("SUPER_ADMIN", "PROPERTY_ADMIN"), masterHandler.DeleteFacilityType)
 
 	protected.Get("/master/complaint-categories", masterHandler.GetComplaintCategories)
+	protected.Post("/master/complaint-categories", middleware.RequireRoles("SUPER_ADMIN", "PROPERTY_ADMIN"), masterHandler.CreateComplaintCategory)
+	protected.Put("/master/complaint-categories/:id", middleware.RequireRoles("SUPER_ADMIN", "PROPERTY_ADMIN"), masterHandler.UpdateComplaintCategory)
+	protected.Delete("/master/complaint-categories/:id", middleware.RequireRoles("SUPER_ADMIN", "PROPERTY_ADMIN"), masterHandler.DeleteComplaintCategory)
 	protected.Get("/master/expense-categories", masterHandler.GetExpenseCategories)
 
 	// Properties CRUD (Write dibatasi SUPER_ADMIN & PROPERTY_ADMIN)

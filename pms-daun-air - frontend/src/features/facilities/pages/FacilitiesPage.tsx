@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
-import { useQueries } from "@tanstack/react-query";
-import { Plus } from "lucide-react";
+import { useQueries, useQuery } from "@tanstack/react-query";
+import { ChevronDown, Plus, Search } from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -26,9 +26,17 @@ import {
 import { DataTable, type ColumnDef } from "@/components/ui/DataTable";
 import { useAuthStore } from "@/stores/auth-store";
 import {
+  fetchBuildingsByProperty,
+  fetchUnitsByProperty,
+} from "@/features/properties/api/property.api";
+import {
   usePropertiesList,
   useUnits,
 } from "@/features/properties/hooks/useProperties";
+import type {
+  BuildingItem,
+  UnitItem,
+} from "@/features/properties/types/property.types";
 import { fetchFacilitiesByProperty } from "../api/facility.api";
 import { useFacilityMutations, useFacilityTypes } from "../hooks/useFacilities";
 import type {
@@ -47,10 +55,42 @@ export default function FacilitiesPage() {
   const { data: properties = [], isLoading: isPropertiesLoading } =
     usePropertiesList();
   const { data: facilityTypes = [] } = useFacilityTypes();
-  const { createMutation, updateConditionMutation, deleteMutation } =
-    useFacilityMutations();
+  const {
+    createMutation,
+    updateMutation,
+    updateConditionMutation,
+    deleteMutation,
+  } = useFacilityMutations();
 
-  // Muat fasilitas dari semua properti agar fasilitas kamar & umum lintas properti tetap terlihat
+  const [searchQuery, setSearchQuery] = useState("");
+  const [propertyFilter, setPropertyFilter] = useState<string>("ALL");
+  const [buildingFilter, setBuildingFilter] = useState<string>("ALL");
+  const [unitFilter, setUnitFilter] = useState<string>("ALL");
+  const [conditionFilter, setConditionFilter] = useState<
+    "ALL" | FacilityCondition
+  >("ALL");
+
+  const [open, setOpen] = useState(false);
+  const [editingFacility, setEditingFacility] = useState<FacilityItem | null>(
+    null
+  );
+  const [modalPropertyId, setModalPropertyId] = useState<string>("");
+  const [modalBuildingId, setModalBuildingId] = useState<string>("ALL");
+  const [unitId, setUnitId] = useState<string>("");
+  const [typeCode, setTypeCode] = useState("FURNITURE");
+  const [name, setName] = useState("");
+  const [condition, setCondition] = useState<FacilityCondition>("GOOD");
+  const [description, setDescription] = useState("");
+  const [formError, setFormError] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [deletingFacility, setDeletingFacility] =
+    useState<FacilityItem | null>(null);
+
+  const targetProperties = useMemo(() => {
+    if (propertyFilter === "ALL") return properties;
+    return properties.filter((p) => p.id === propertyFilter);
+  }, [properties, propertyFilter]);
+
   const facilityQueries = useQueries({
     queries: properties.map((p) => ({
       queryKey: ["facilities", p.id],
@@ -59,8 +99,25 @@ export default function FacilitiesPage() {
     })),
   });
 
+  const buildingQueries = useQueries({
+    queries: targetProperties.map((p) => ({
+      queryKey: ["buildings", p.id],
+      queryFn: () => fetchBuildingsByProperty(p.id),
+      staleTime: 5 * 60 * 1000,
+    })),
+  });
+
+  const unitQueries = useQueries({
+    queries: targetProperties.map((p) => ({
+      queryKey: ["units", p.id],
+      queryFn: () => fetchUnitsByProperty(p.id),
+      staleTime: 5 * 60 * 1000,
+    })),
+  });
+
   const isLoading =
     isPropertiesLoading || facilityQueries.some((q) => q.isLoading);
+  const isSubmitting = createMutation.isPending || updateMutation.isPending;
 
   const propertyMap = useMemo(() => {
     const map: Record<string, string> = {};
@@ -78,31 +135,149 @@ export default function FacilitiesPage() {
     return combined;
   }, [facilityQueries]);
 
-  const [propertyFilter, setPropertyFilter] = useState<string>("ALL");
-  const [open, setOpen] = useState(false);
-  const [modalPropertyId, setModalPropertyId] = useState<string>("");
-  const [unitId, setUnitId] = useState<string>("");
-  const [typeCode, setTypeCode] = useState("FURNITURE");
-  const [name, setName] = useState("");
-  const [condition, setCondition] = useState<FacilityCondition>("GOOD");
-  const [description, setDescription] = useState("");
-  const [formError, setFormError] = useState<string | null>(null);
-  const [errorBanner, setErrorBanner] = useState<string | null>(null);
-  const [deletingFacility, setDeletingFacility] =
-    useState<FacilityItem | null>(null);
+  const filterBuildings = useMemo(() => {
+    const list: BuildingItem[] = [];
+    for (const q of buildingQueries) {
+      if (q.data) list.push(...q.data);
+    }
+    return list;
+  }, [buildingQueries]);
 
-  // Daftar unit di dalam modal selalu mengikuti properti yang dipilih pada modal
-  const resolvedModalPropertyId =
-    modalPropertyId || properties[0]?.id || activePropertyId;
-  const { data: modalUnits = [] } = useUnits(resolvedModalPropertyId);
+  const filterUnits = useMemo(() => {
+    const list: UnitItem[] = [];
+    for (const q of unitQueries) {
+      if (q.data) list.push(...q.data);
+    }
+    return list;
+  }, [unitQueries]);
+
+  const { unitMapById, unitMapByPropAndCode } = useMemo(() => {
+    const byId: Record<string, UnitItem> = {};
+    const byPropAndCode: Record<string, UnitItem> = {};
+    for (const u of filterUnits) {
+      byId[u.id] = u;
+      if (u.unitCode) {
+        byPropAndCode[`${u.propertyId}:${u.unitCode}`] = u;
+      }
+    }
+    return { unitMapById: byId, unitMapByPropAndCode: byPropAndCode };
+  }, [filterUnits]);
+
+  const hasUnassignedFilterUnits = useMemo(
+    () => filterUnits.some((u) => !u.buildingId),
+    [filterUnits]
+  );
+
+  const availableUnitOptions = useMemo(() => {
+    if (buildingFilter === "ALL") return filterUnits;
+    if (buildingFilter === "UNASSIGNED") {
+      return filterUnits.filter((u) => !u.buildingId);
+    }
+    return filterUnits.filter((u) => u.buildingId === buildingFilter);
+  }, [filterUnits, buildingFilter]);
+
+  const resolveLinkedUnit = (row: FacilityItem): UnitItem | undefined => {
+    if (row.unitId && unitMapById[row.unitId]) {
+      return unitMapById[row.unitId];
+    }
+    if (row.unitCode) {
+      return unitMapByPropAndCode[`${row.propertyId}:${row.unitCode}`];
+    }
+    return undefined;
+  };
 
   const filteredFacilities = useMemo(() => {
-    if (propertyFilter === "ALL") return allFacilities;
-    return allFacilities.filter((f) => f.propertyId === propertyFilter);
-  }, [allFacilities, propertyFilter]);
+    const q = searchQuery.trim().toLowerCase();
+    return allFacilities.filter((f) => {
+      const linkedUnit = resolveLinkedUnit(f);
+      const isCommonFacility = !f.unitId && !f.unitCode;
+
+      const matchesProperty =
+        propertyFilter === "ALL" || f.propertyId === propertyFilter;
+
+      const matchesBuilding =
+        buildingFilter === "ALL" ||
+        (buildingFilter === "UNASSIGNED"
+          ? !isCommonFacility && Boolean(linkedUnit) && !linkedUnit?.buildingId
+          : linkedUnit?.buildingId === buildingFilter);
+
+      const matchesUnit =
+        unitFilter === "ALL" ||
+        (unitFilter === "COMMON"
+          ? isCommonFacility
+          : f.unitId === unitFilter || linkedUnit?.id === unitFilter);
+
+      const matchesCondition =
+        conditionFilter === "ALL" || f.condition === conditionFilter;
+
+      const propName = propertyMap[f.propertyId] ?? "";
+      const matchesSearch =
+        !q ||
+        f.name.toLowerCase().includes(q) ||
+        f.facilityTypeCode.toLowerCase().includes(q) ||
+        (f.description?.toLowerCase().includes(q) ?? false) ||
+        (f.unitCode?.toLowerCase().includes(q) ?? false) ||
+        (linkedUnit?.buildingName?.toLowerCase().includes(q) ?? false) ||
+        propName.toLowerCase().includes(q);
+
+      return (
+        matchesProperty &&
+        matchesBuilding &&
+        matchesUnit &&
+        matchesCondition &&
+        matchesSearch
+      );
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    allFacilities,
+    propertyFilter,
+    buildingFilter,
+    unitFilter,
+    conditionFilter,
+    searchQuery,
+    unitMapById,
+    unitMapByPropAndCode,
+    propertyMap,
+  ]);
+
+  const resolvedModalPropertyId =
+    editingFacility?.propertyId ||
+    modalPropertyId ||
+    properties[0]?.id ||
+    activePropertyId;
+
+  const {
+    data: modalBuildings = [],
+    isLoading: isModalBuildingsLoading,
+  } = useQuery({
+    queryKey: ["buildings", resolvedModalPropertyId],
+    queryFn: () => fetchBuildingsByProperty(resolvedModalPropertyId),
+    enabled: open && Boolean(resolvedModalPropertyId),
+    staleTime: 5 * 60 * 1000,
+  });
+
+  const { data: modalUnits = [], isLoading: isModalUnitsLoading } = useUnits(
+    resolvedModalPropertyId
+  );
+
+  const hasUnassignedModalUnits = useMemo(
+    () => modalUnits.some((u) => !u.buildingId),
+    [modalUnits]
+  );
+
+  const filteredModalUnits = useMemo(() => {
+    if (modalBuildingId === "ALL") return modalUnits;
+    if (modalBuildingId === "UNASSIGNED") {
+      return modalUnits.filter((u) => !u.buildingId);
+    }
+    return modalUnits.filter((u) => u.buildingId === modalBuildingId);
+  }, [modalUnits, modalBuildingId]);
 
   const resetModalState = () => {
+    setEditingFacility(null);
     setModalPropertyId("");
+    setModalBuildingId("ALL");
     setUnitId("");
     setTypeCode(facilityTypes[0]?.typeCode ?? "FURNITURE");
     setName("");
@@ -111,9 +286,10 @@ export default function FacilitiesPage() {
     setFormError(null);
   };
 
-  const handleOpenModal = () => {
+  const handleOpenCreateModal = () => {
     setErrorBanner(null);
     setFormError(null);
+    setEditingFacility(null);
     const defaultPropId =
       propertyFilter !== "ALL"
         ? propertyFilter
@@ -121,8 +297,39 @@ export default function FacilitiesPage() {
           ? activePropertyId
           : (properties[0]?.id ?? "");
     setModalPropertyId(defaultPropId);
-    setUnitId("");
+    setModalBuildingId(
+      propertyFilter !== "ALL" && buildingFilter !== "ALL"
+        ? buildingFilter
+        : "ALL"
+    );
+    setUnitId(
+      unitFilter !== "ALL" && unitFilter !== "COMMON" ? unitFilter : ""
+    );
     setTypeCode(facilityTypes[0]?.typeCode ?? "FURNITURE");
+    setName("");
+    setCondition("GOOD");
+    setDescription("");
+    setOpen(true);
+  };
+
+  const handleOpenEditModal = (row: FacilityItem) => {
+    setErrorBanner(null);
+    setFormError(null);
+    const linkedUnit = resolveLinkedUnit(row);
+    setEditingFacility(row);
+    setModalPropertyId(row.propertyId);
+    setModalBuildingId(
+      linkedUnit?.buildingId
+        ? linkedUnit.buildingId
+        : row.unitId || linkedUnit?.id
+          ? "UNASSIGNED"
+          : "ALL"
+    );
+    setUnitId(row.unitId ?? linkedUnit?.id ?? "");
+    setTypeCode(row.facilityTypeCode);
+    setName(row.name);
+    setCondition(row.condition);
+    setDescription(row.description ?? "");
     setOpen(true);
   };
 
@@ -135,7 +342,7 @@ export default function FacilitiesPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (createMutation.isPending) return;
+    if (isSubmitting) return;
     if (!resolvedModalPropertyId) {
       setFormError("Pilih properti terlebih dahulu.");
       return;
@@ -148,14 +355,29 @@ export default function FacilitiesPage() {
     try {
       setFormError(null);
       setErrorBanner(null);
-      await createMutation.mutateAsync({
-        propertyId: resolvedModalPropertyId,
-        unitId: unitId || null,
-        facilityTypeCode: typeCode,
-        name: name.trim(),
-        condition,
-        description: description.trim() || undefined,
-      });
+
+      if (editingFacility) {
+        await updateMutation.mutateAsync({
+          id: editingFacility.id,
+          payload: {
+            unitId: unitId || null,
+            facilityTypeCode: typeCode,
+            name: name.trim(),
+            condition,
+            description: description.trim() || undefined,
+          },
+        });
+      } else {
+        await createMutation.mutateAsync({
+          propertyId: resolvedModalPropertyId,
+          unitId: unitId || null,
+          facilityTypeCode: typeCode,
+          name: name.trim(),
+          condition,
+          description: description.trim() || undefined,
+        });
+      }
+
       handleOpenChange(false);
     } catch (err) {
       const msg =
@@ -195,18 +417,25 @@ export default function FacilitiesPage() {
     {
       key: "scope",
       header: "Cakupan Lokasi",
-      render: (row) => (
-        <div className="space-y-1">
-          {row.unitCode ? (
-            <Badge variant="outline">Unit {row.unitCode}</Badge>
-          ) : (
-            <Badge variant="secondary">Fasilitas Umum</Badge>
-          )}
-          <p className="text-xs text-muted-foreground">
-            {propertyMap[row.propertyId] ?? `Property #${row.propertyId}`}
-          </p>
-        </div>
-      ),
+      render: (row) => {
+        const linkedUnit = resolveLinkedUnit(row);
+        const propName =
+          propertyMap[row.propertyId] ?? `Property #${row.propertyId}`;
+        return (
+          <div className="space-y-1">
+            {row.unitCode ? (
+              <Badge variant="outline">Unit {row.unitCode}</Badge>
+            ) : (
+              <Badge variant="secondary">Fasilitas Umum</Badge>
+            )}
+            <p className="text-xs text-muted-foreground">
+              {linkedUnit?.buildingName
+                ? `${propName} · ${linkedUnit.buildingName}`
+                : propName}
+            </p>
+          </div>
+        );
+      },
     },
     {
       key: "condition",
@@ -251,12 +480,22 @@ export default function FacilitiesPage() {
         </span>
       ),
     },
-    ...(canDeleteFacility
-      ? [
-          {
-            key: "actions",
-            header: "Aksi",
-            render: (row: FacilityItem) => (
+    {
+      key: "actions",
+      header: "Aksi",
+      render: (row) => (
+        <div className="inline-flex items-center gap-2 text-sm whitespace-nowrap">
+          <button
+            type="button"
+            onClick={() => handleOpenEditModal(row)}
+            disabled={isSubmitting || deleteMutation.isPending}
+            className="font-medium text-[#166534] hover:underline disabled:opacity-50"
+          >
+            Edit
+          </button>
+          {canDeleteFacility && (
+            <>
+              <span className="text-[#CBD5E1]">·</span>
               <button
                 type="button"
                 onClick={() => {
@@ -264,19 +503,21 @@ export default function FacilitiesPage() {
                   setDeletingFacility(row);
                 }}
                 disabled={deleteMutation.isPending}
-                className="text-sm font-medium text-[#DC2626] hover:underline disabled:opacity-50"
+                className="font-medium text-[#DC2626] hover:underline disabled:opacity-50"
               >
                 Delete
               </button>
-            ),
-          },
-        ]
-      : []),
+            </>
+          )}
+        </div>
+      ),
+    },
   ];
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+      {/* Page Header */}
+      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">
             Facilities Management
@@ -286,25 +527,13 @@ export default function FacilitiesPage() {
             kamar.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
-          <select
-            aria-label="Filter properti"
-            value={propertyFilter}
-            onChange={(e) => setPropertyFilter(e.target.value)}
-            className="h-9 rounded-lg border border-input bg-background px-3 text-sm"
-          >
-            <option value="ALL">Semua Properti</option>
-            {properties.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-          <Button onClick={handleOpenModal}>
-            <Plus className="mr-1.5 h-4 w-4" />
-            Catat Fasilitas
-          </Button>
-        </div>
+        <Button
+          onClick={handleOpenCreateModal}
+          className="h-10 self-start rounded-lg bg-[#166534] px-4 text-sm font-semibold text-[#FFFFFF] hover:bg-[#15803D] sm:self-auto"
+        >
+          <Plus className="mr-1.5 h-4 w-4" />
+          Catat Fasilitas
+        </Button>
       </div>
 
       {errorBanner && (
@@ -313,21 +542,140 @@ export default function FacilitiesPage() {
         </div>
       )}
 
+      {/* Search & Filter Toolbar */}
+      <div className="flex flex-col gap-3 lg:flex-row lg:flex-wrap lg:items-center">
+        <div className="relative w-full lg:w-72">
+          <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[#64748B]" />
+          <input
+            type="text"
+            placeholder="Search facility, room, building..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            className="h-10 w-full rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] pr-3 pl-10 text-sm text-[#0F172A] placeholder:text-[#64748B] outline-none focus:border-[#166534]"
+          />
+        </div>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:flex lg:flex-wrap lg:items-center">
+          <div className="relative">
+            <select
+              aria-label="Filter properti"
+              value={propertyFilter}
+              onChange={(e) => {
+                setPropertyFilter(e.target.value);
+                setBuildingFilter("ALL");
+                setUnitFilter("ALL");
+              }}
+              className="h-10 w-full cursor-pointer appearance-none rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] pr-9 pl-3.5 text-sm text-[#0F172A] outline-none focus:border-[#166534] lg:w-48"
+            >
+              <option value="ALL">All properties</option>
+              {properties.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+            <ChevronDown
+              size={15}
+              className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-[#64748B]"
+            />
+          </div>
+
+          <div className="relative">
+            <select
+              aria-label="Filter gedung"
+              value={buildingFilter}
+              onChange={(e) => {
+                setBuildingFilter(e.target.value);
+                setUnitFilter("ALL");
+              }}
+              className="h-10 w-full cursor-pointer appearance-none rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] pr-9 pl-3.5 text-sm text-[#0F172A] outline-none focus:border-[#166534] lg:w-48"
+            >
+              <option value="ALL">All buildings</option>
+              {filterBuildings.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name} ({b.buildingCode})
+                </option>
+              ))}
+              {hasUnassignedFilterUnits && (
+                <option value="UNASSIGNED">Tanpa Gedung</option>
+              )}
+            </select>
+            <ChevronDown
+              size={15}
+              className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-[#64748B]"
+            />
+          </div>
+
+          <div className="relative">
+            <select
+              aria-label="Filter ruangan"
+              value={unitFilter}
+              onChange={(e) => setUnitFilter(e.target.value)}
+              className="h-10 w-full cursor-pointer appearance-none rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] pr-9 pl-3.5 text-sm text-[#0F172A] outline-none focus:border-[#166534] lg:w-52"
+            >
+              <option value="ALL">All rooms</option>
+              {buildingFilter === "ALL" && (
+                <option value="COMMON">Fasilitas Umum (Tanpa Unit)</option>
+              )}
+              {availableUnitOptions.map((u) => (
+                <option key={u.id} value={u.id}>
+                  Unit {u.unitCode}
+                  {buildingFilter === "ALL" && u.buildingName
+                    ? ` (${u.buildingName})`
+                    : ""}
+                </option>
+              ))}
+            </select>
+            <ChevronDown
+              size={15}
+              className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-[#64748B]"
+            />
+          </div>
+
+          <div className="relative">
+            <select
+              aria-label="Filter kondisi fasilitas"
+              value={conditionFilter}
+              onChange={(e) =>
+                setConditionFilter(e.target.value as "ALL" | FacilityCondition)
+              }
+              className="h-10 w-full cursor-pointer appearance-none rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] pr-9 pl-3.5 text-sm text-[#0F172A] outline-none focus:border-[#166534] lg:w-44"
+            >
+              <option value="ALL">All conditions</option>
+              <option value="GOOD">GOOD</option>
+              <option value="FAIR">FAIR</option>
+              <option value="UNDER_REPAIR">UNDER_REPAIR</option>
+              <option value="DAMAGED">DAMAGED</option>
+            </select>
+            <ChevronDown
+              size={15}
+              className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-[#64748B]"
+            />
+          </div>
+        </div>
+      </div>
+
       <DataTable
         columns={columns}
         data={filteredFacilities}
         keyExtractor={(row) => row.id}
         isLoading={isLoading}
-        emptyMessage="Belum ada data fasilitas tercatat."
+        emptyMessage="Tidak ada data fasilitas yang sesuai dengan filter."
       />
 
+      {/* Create / Edit Facility Modal */}
       <Dialog open={open} onOpenChange={handleOpenChange}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Catat Fasilitas Baru</DialogTitle>
+            <DialogTitle>
+              {editingFacility
+                ? `Edit Fasilitas: ${editingFacility.name}`
+                : "Catat Fasilitas Baru"}
+            </DialogTitle>
             <DialogDescription>
-              Kosongkan pilihan unit kamar untuk mencatat Fasilitas Umum
-              bersama.
+              {editingFacility
+                ? "Perbarui informasi, lokasi unit kamar, atau kondisi fasilitas."
+                : "Pilih Properti dan Gedung untuk menyaring daftar kamar, atau kosongkan unit kamar untuk mencatat Fasilitas Umum bersama."}
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleSubmit} className="space-y-3.5">
@@ -338,14 +686,17 @@ export default function FacilitiesPage() {
             )}
 
             <div className="space-y-1">
-              <Label>Properti</Label>
+              <Label htmlFor="facility-property">Properti</Label>
               <select
+                id="facility-property"
                 value={resolvedModalPropertyId}
+                disabled={Boolean(editingFacility) || isSubmitting}
                 onChange={(e) => {
                   setModalPropertyId(e.target.value);
+                  setModalBuildingId("ALL");
                   setUnitId("");
                 }}
-                className="flex h-8 w-full rounded-lg border border-input bg-background px-2.5 text-sm"
+                className="flex h-8 w-full rounded-lg border border-input bg-background px-2.5 text-sm disabled:cursor-not-allowed disabled:opacity-60"
                 required
               >
                 {properties.map((p) => (
@@ -357,19 +708,69 @@ export default function FacilitiesPage() {
             </div>
 
             <div className="space-y-1">
-              <Label>Lokasi Unit Kamar (Opsional)</Label>
+              <Label htmlFor="facility-building">
+                Gedung / Blok (Filter Ruangan)
+              </Label>
               <select
-                value={unitId}
-                onChange={(e) => setUnitId(e.target.value)}
-                className="flex h-8 w-full rounded-lg border border-input bg-background px-2.5 text-sm"
+                id="facility-building"
+                value={modalBuildingId}
+                disabled={isModalBuildingsLoading || isSubmitting}
+                onChange={(e) => {
+                  setModalBuildingId(e.target.value);
+                  setUnitId("");
+                }}
+                className="flex h-8 w-full rounded-lg border border-input bg-background px-2.5 text-sm disabled:cursor-not-allowed disabled:opacity-60"
               >
-                <option value="">-- Fasilitas Umum (Tanpa Unit) --</option>
-                {modalUnits.map((u) => (
+                <option value="ALL">
+                  {isModalBuildingsLoading
+                    ? "Memuat gedung..."
+                    : "-- Semua Gedung --"}
+                </option>
+                {modalBuildings.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    {b.buildingCode} — {b.name}
+                  </option>
+                ))}
+                {hasUnassignedModalUnits && (
+                  <option value="UNASSIGNED">
+                    Tanpa Gedung (Langsung Properti)
+                  </option>
+                )}
+              </select>
+            </div>
+
+            <div className="space-y-1">
+              <Label htmlFor="facility-unit">
+                Lokasi Unit Kamar (Opsional)
+              </Label>
+              <select
+                id="facility-unit"
+                value={unitId}
+                disabled={isModalUnitsLoading || isSubmitting}
+                onChange={(e) => setUnitId(e.target.value)}
+                className="flex h-8 w-full rounded-lg border border-input bg-background px-2.5 text-sm disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <option value="">
+                  {isModalUnitsLoading
+                    ? "Memuat unit kamar..."
+                    : "-- Fasilitas Umum (Tanpa Unit) --"}
+                </option>
+                {filteredModalUnits.map((u) => (
                   <option key={u.id} value={u.id}>
-                    Unit {u.unitCode} ({u.buildingName ?? "Tanpa Gedung"})
+                    Unit {u.unitCode}
+                    {modalBuildingId === "ALL"
+                      ? ` (${u.buildingName ?? "Tanpa Gedung"})`
+                      : ""}
                   </option>
                 ))}
               </select>
+              {!isModalUnitsLoading &&
+                modalBuildingId !== "ALL" &&
+                filteredModalUnits.length === 0 && (
+                  <p className="text-xs text-muted-foreground">
+                    Belum ada unit kamar pada gedung ini.
+                  </p>
+                )}
             </div>
 
             <div className="grid grid-cols-2 gap-3">
@@ -377,8 +778,9 @@ export default function FacilitiesPage() {
                 <Label>Tipe Fasilitas</Label>
                 <select
                   value={typeCode}
+                  disabled={isSubmitting}
                   onChange={(e) => setTypeCode(e.target.value)}
-                  className="flex h-8 w-full rounded-lg border border-input bg-background px-2.5 text-sm"
+                  className="flex h-8 w-full rounded-lg border border-input bg-background px-2.5 text-sm disabled:opacity-60"
                 >
                   {facilityTypes.length > 0 ? (
                     facilityTypes.map((ft) => (
@@ -402,13 +804,14 @@ export default function FacilitiesPage() {
                 </select>
               </div>
               <div className="space-y-1">
-                <Label>Kondisi Awal</Label>
+                <Label>{editingFacility ? "Kondisi" : "Kondisi Awal"}</Label>
                 <select
                   value={condition}
+                  disabled={isSubmitting}
                   onChange={(e) =>
                     setCondition(e.target.value as FacilityCondition)
                   }
-                  className="flex h-8 w-full rounded-lg border border-input bg-background px-2.5 text-sm"
+                  className="flex h-8 w-full rounded-lg border border-input bg-background px-2.5 text-sm disabled:opacity-60"
                 >
                   <option value="GOOD">GOOD</option>
                   <option value="FAIR">FAIR</option>
@@ -422,6 +825,7 @@ export default function FacilitiesPage() {
               <Label>Nama Fasilitas</Label>
               <Input
                 value={name}
+                disabled={isSubmitting}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="Contoh: Water Heater / Wi-Fi Router"
                 required
@@ -432,6 +836,7 @@ export default function FacilitiesPage() {
               <Label>Deskripsi</Label>
               <Input
                 value={description}
+                disabled={isSubmitting}
                 onChange={(e) => setDescription(e.target.value)}
               />
             </div>
@@ -441,14 +846,16 @@ export default function FacilitiesPage() {
                 type="button"
                 variant="outline"
                 onClick={() => handleOpenChange(false)}
-                disabled={createMutation.isPending}
+                disabled={isSubmitting}
               >
                 Batal
               </Button>
-              <Button type="submit" disabled={createMutation.isPending}>
-                {createMutation.isPending
+              <Button type="submit" disabled={isSubmitting}>
+                {isSubmitting
                   ? "Menyimpan..."
-                  : "Simpan Fasilitas"}
+                  : editingFacility
+                    ? "Simpan Perubahan"
+                    : "Simpan Fasilitas"}
               </Button>
             </DialogFooter>
           </form>

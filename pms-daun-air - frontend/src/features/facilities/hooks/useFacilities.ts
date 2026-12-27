@@ -4,8 +4,10 @@ import {
   createFacility,
   deleteFacility,
   fetchFacilitiesByProperty,
-  updateFacilityCondition,
   fetchFacilityTypes,
+  updateFacility,
+  updateFacilityCondition,
+  type UpdateFacilityPayload,
 } from "../api/facility.api";
 import type { FacilityCondition } from "../types/facility.types";
 
@@ -20,6 +22,7 @@ export function useFacilities(propertyIdOverride?: string) {
     enabled: Boolean(targetPropertyId),
   });
 }
+
 export function useFacilityTypes() {
   return useQuery({
     queryKey: ["facility-types"],
@@ -46,6 +49,17 @@ export function useFacilityMutations(propertyIdOverride?: string) {
     onSuccess: invalidate,
   });
 
+  const updateMutation = useMutation({
+    mutationFn: ({
+      id,
+      payload,
+    }: {
+      id: string;
+      payload: UpdateFacilityPayload;
+    }) => updateFacility(id, payload),
+    onSuccess: invalidate,
+  });
+
   const updateConditionMutation = useMutation({
     mutationFn: ({
       id,
@@ -62,6 +76,10 @@ export function useFacilityMutations(propertyIdOverride?: string) {
     onSuccess: invalidate,
   });
 
-  
-  return { createMutation, updateConditionMutation, deleteMutation };
+  return {
+    createMutation,
+    updateMutation,
+    updateConditionMutation,
+    deleteMutation,
+  };
 }

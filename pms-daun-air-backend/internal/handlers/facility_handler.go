@@ -220,34 +220,107 @@ func (h *FacilityHandler) Update(c fiber.Ctx) error {
 		return models.SendError(c, fiber.StatusBadRequest, "INVALID_PAYLOAD", "Format JSON tidak valid")
 	}
 
+	var propertyID int64
+	err = h.DB.Get(&propertyID, `
+		SELECT PropertyId FROM dbo.Facility
+		WHERE FacilityId = @p1 AND TenantId = @p2 AND IsDeleted = 0
+	`, id, tenantID)
+	if err != nil {
+		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Fasilitas tidak ditemukan")
+	}
+
 	facilityName := strings.TrimSpace(req.FacilityName)
 	if facilityName == "" {
 		facilityName = strings.TrimSpace(req.Name)
 	}
 	condition := strings.TrimSpace(strings.ToUpper(req.Condition))
 
-	res, err := h.DB.Exec(`
-		UPDATE dbo.Facility
-		SET FacilityName = COALESCE(NULLIF(@p1, ''), FacilityName),
-		    Condition = COALESCE(NULLIF(@p2, ''), Condition),
-		    Description = COALESCE(@p3, Description),
-		    IsActive = COALESCE(@p4, IsActive),
-		    ModifiedDate = SYSDATETIME(),
-		    ModifiedBy = @p5
-		WHERE FacilityId = @p6 AND TenantId = @p7 AND IsDeleted = 0
-	`, facilityName, condition, req.Description, req.IsActive, userID, id, tenantID)
-	if err != nil {
-		log.Println("SQL ERROR Facility.Update:", err)
-		return models.SendError(c, fiber.StatusConflict, "CONFLICT", "Gagal memperbarui kondisi fasilitas")
+	facilityTypeID := int64(req.FacilityTypeID)
+	if facilityTypeID == 0 {
+		facilityTypeID = int64(req.TypeID)
+	}
+	typeCode := strings.TrimSpace(strings.ToUpper(req.FacilityTypeCode))
+	if facilityTypeID == 0 && typeCode != "" {
+		_ = h.DB.Get(&facilityTypeID, `
+			SELECT TOP 1 FacilityTypeId FROM dbo.FacilityType
+			WHERE FacilityTypeCode = @p1 OR FacilityTypeName LIKE @p2
+			ORDER BY FacilityTypeId ASC
+		`, typeCode, "%"+typeCode+"%")
+		if facilityTypeID == 0 {
+			mappedCode := ""
+			switch typeCode {
+			case "HVAC":
+				mappedCode = "COOLING"
+			case "PLUMBING":
+				mappedCode = "SANITATION"
+			}
+			if mappedCode != "" {
+				_ = h.DB.Get(&facilityTypeID, `SELECT TOP 1 FacilityTypeId FROM dbo.FacilityType WHERE FacilityTypeCode = @p1`, mappedCode)
+			}
+		}
 	}
 
-	rows, _ := res.RowsAffected()
-	if rows == 0 {
+	var validUnitID *int64
+	if req.UnitID.Value != nil && *req.UnitID.Value > 0 {
+		var uCode string
+		err := h.DB.Get(&uCode, `
+			SELECT UnitCode FROM dbo.Unit
+			WHERE UnitId = @p1 AND PropertyId = @p2 AND TenantId = @p3 AND IsDeleted = 0
+		`, *req.UnitID.Value, propertyID, tenantID)
+		if err != nil {
+			return models.SendError(c, fiber.StatusUnprocessableEntity, "HIERARCHY_MISMATCH", "Unit yang dipilih tidak termasuk dalam properti ini")
+		}
+		validUnitID = req.UnitID.Value
+	}
+
+	var rowsAffected int64
+	if c.Method() == fiber.MethodPut {
+		res, execErr := h.DB.Exec(`
+			UPDATE dbo.Facility
+			SET FacilityName = COALESCE(NULLIF(@p1, ''), FacilityName),
+			    Condition = COALESCE(NULLIF(@p2, ''), Condition),
+			    Description = NULLIF(@p3, ''),
+			    IsActive = COALESCE(@p4, IsActive),
+			    FacilityTypeId = COALESCE(NULLIF(@p5, 0), FacilityTypeId),
+			    UnitId = @p6,
+			    ModifiedDate = SYSDATETIME(),
+			    ModifiedBy = @p7
+			WHERE FacilityId = @p8 AND TenantId = @p9 AND IsDeleted = 0
+		`, facilityName, condition, req.Description, req.IsActive, facilityTypeID, validUnitID, userID, id, tenantID)
+		if execErr != nil {
+			log.Println("SQL ERROR Facility.Update (PUT):", execErr)
+			return models.SendError(c, fiber.StatusConflict, "CONFLICT", "Gagal memperbarui fasilitas")
+		}
+		rowsAffected, _ = res.RowsAffected()
+	} else {
+		res, execErr := h.DB.Exec(`
+			UPDATE dbo.Facility
+			SET FacilityName = COALESCE(NULLIF(@p1, ''), FacilityName),
+			    Condition = COALESCE(NULLIF(@p2, ''), Condition),
+			    Description = COALESCE(@p3, Description),
+			    IsActive = COALESCE(@p4, IsActive),
+			    FacilityTypeId = COALESCE(NULLIF(@p5, 0), FacilityTypeId),
+			    UnitId = COALESCE(@p6, UnitId),
+			    ModifiedDate = SYSDATETIME(),
+			    ModifiedBy = @p7
+			WHERE FacilityId = @p8 AND TenantId = @p9 AND IsDeleted = 0
+		`, facilityName, condition, req.Description, req.IsActive, facilityTypeID, validUnitID, userID, id, tenantID)
+		if execErr != nil {
+			log.Println("SQL ERROR Facility.Update (PATCH):", execErr)
+			return models.SendError(c, fiber.StatusConflict, "CONFLICT", "Gagal memperbarui kondisi fasilitas")
+		}
+		rowsAffected, _ = res.RowsAffected()
+	}
+
+	if rowsAffected == 0 {
 		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Fasilitas tidak ditemukan")
 	}
 
 	return models.SendSuccess(c, fiber.StatusOK, "Fasilitas berhasil diperbarui", fiber.Map{
-		"id":        id,
-		"condition": condition,
+		"id":             strconv.FormatInt(id, 10),
+		"name":           facilityName,
+		"condition":      condition,
+		"unitId":         formatIDPtr(validUnitID),
+		"facilityTypeId": strconv.FormatInt(facilityTypeID, 10),
 	}, nil)
 }

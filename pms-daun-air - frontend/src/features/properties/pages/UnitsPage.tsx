@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
-import { useQueries } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { ChevronDown, Plus, Search } from "lucide-react";
 import {
   AlertDialog,
@@ -37,6 +37,7 @@ import type {
 } from "../types/property.types";
 
 const EMPTY_PROPERTIES: PropertyItem[] = [];
+const EMPTY_BUILDINGS: BuildingItem[] = [];
 const EMPTY_UNIT_TYPES: UnitTypeMaster[] = [];
 
 function TableSkeleton({ rows = 4 }: { rows?: number }) {
@@ -105,6 +106,7 @@ export default function UnitsPage() {
   const [searchQuery, setSearchQuery] = useState("");
 
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [dialogPropertyId, setDialogPropertyId] = useState<string>("");
   const [editingUnit, setEditingUnit] = useState<UnitItem | null>(null);
   const [deletingUnit, setDeletingUnit] = useState<UnitItem | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -154,19 +156,28 @@ export default function UnitsPage() {
     return list;
   }, [unitQueries]);
 
-  const mutationPropertyId =
-    editingUnit?.propertyId ??
-    deletingUnit?.propertyId ??
-    (selectedPropertyId !== "ALL"
+  const defaultPropertyId =
+    selectedPropertyId !== "ALL"
       ? selectedPropertyId
       : properties.find((p) => p.id === activePropertyId)?.id ??
         properties[0]?.id ??
-        activePropertyId);
+        activePropertyId;
 
-  const dialogBuildings = useMemo(
-    () => buildings.filter((b) => b.propertyId === mutationPropertyId),
-    [buildings, mutationPropertyId]
-  );
+  const effectiveDialogPropertyId =
+    editingUnit?.propertyId ?? (dialogPropertyId || defaultPropertyId);
+
+  const mutationPropertyId =
+    deletingUnit?.propertyId ?? effectiveDialogPropertyId;
+
+  const {
+    data: dialogBuildings = EMPTY_BUILDINGS,
+    isLoading: isDialogBuildingsLoading,
+  } = useQuery({
+    queryKey: ["buildings", effectiveDialogPropertyId],
+    queryFn: () => fetchBuildingsByProperty(effectiveDialogPropertyId),
+    enabled: dialogOpen && Boolean(effectiveDialogPropertyId),
+    staleTime: 5 * 60 * 1000,
+  });
 
   const { createMutation, updateMutation, deleteMutation } =
     usePropertyMutations(mutationPropertyId);
@@ -217,7 +228,7 @@ export default function UnitsPage() {
         });
       } else {
         await createMutation.mutateAsync({
-          propertyId: mutationPropertyId,
+          propertyId: effectiveDialogPropertyId,
           ...values,
         });
       }
@@ -272,6 +283,7 @@ export default function UnitsPage() {
           onClick={() => {
             setErrorBanner(null);
             setEditingUnit(null);
+            setDialogPropertyId(defaultPropertyId);
             setDialogOpen(true);
           }}
           disabled={properties.length === 0}
@@ -465,6 +477,7 @@ export default function UnitsPage() {
                               onClick={() => {
                                 setErrorBanner(null);
                                 setEditingUnit(row);
+                                setDialogPropertyId(row.propertyId);
                                 setDialogOpen(true);
                               }}
                               className="font-medium text-[#166534] hover:underline"
@@ -562,6 +575,7 @@ export default function UnitsPage() {
                     onClick={() => {
                       setErrorBanner(null);
                       setEditingUnit(row);
+                      setDialogPropertyId(row.propertyId);
                       setDialogOpen(true);
                     }}
                     className="font-medium text-[#166534] hover:underline"
@@ -596,9 +610,16 @@ export default function UnitsPage() {
         open={dialogOpen}
         onOpenChange={(nextOpen) => {
           setDialogOpen(nextOpen);
-          if (!nextOpen) setEditingUnit(null);
+          if (!nextOpen) {
+            setEditingUnit(null);
+            setDialogPropertyId("");
+          }
         }}
+        properties={properties}
+        selectedPropertyId={effectiveDialogPropertyId}
+        onPropertyChange={setDialogPropertyId}
         buildings={dialogBuildings}
+        isBuildingsLoading={isDialogBuildingsLoading}
         unitTypes={unitTypes}
         editingUnit={editingUnit}
         onSubmitForm={handleSaveUnit}

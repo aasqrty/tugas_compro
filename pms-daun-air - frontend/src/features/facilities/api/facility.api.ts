@@ -14,6 +14,14 @@ export interface FacilityTypeMaster {
   isActive: boolean;
 }
 
+export interface UpdateFacilityPayload {
+  unitId?: string | null;
+  facilityTypeCode?: string;
+  name?: string;
+  condition?: FacilityCondition;
+  description?: string;
+}
+
 let MOCK_FACILITY_TYPES: FacilityTypeMaster[] = [
   {
     id: "ft-common",
@@ -180,6 +188,51 @@ export async function createFacility(payload: {
   return unwrapApiData(res, "Respons pencatatan fasilitas dari server tidak valid.");
 }
 
+export async function updateFacility(
+  facilityId: string,
+  payload: UpdateFacilityPayload
+): Promise<void> {
+  if (isMock()) {
+    await new Promise((r) => setTimeout(r, 150));
+    const existing = MOCK_FACILITIES.find((f) => f.id === facilityId);
+    if (!existing) throw new Error("Fasilitas tidak ditemukan.");
+
+    let unitCode: string | null = existing.unitCode;
+    if (payload.unitId !== undefined) {
+      if (payload.unitId === null) {
+        unitCode = null;
+      } else {
+        const units = await fetchUnitsByProperty(existing.propertyId);
+        const found = units.find((u) => u.id === payload.unitId);
+        if (!found) {
+          throw new Error(
+            "HTTP 422 Unprocessable Entity: Unit kamar tidak ditemukan pada properti aktif."
+          );
+        }
+        unitCode = found.unitCode;
+      }
+    }
+
+    MOCK_FACILITIES = MOCK_FACILITIES.map((f) =>
+      f.id === facilityId
+        ? {
+            ...f,
+            ...payload,
+            unitId: payload.unitId !== undefined ? payload.unitId : f.unitId,
+            unitCode,
+          }
+        : f
+    );
+    return;
+  }
+
+  // <-- UBAH YANG INI JADI .put
+  await apiClient.put<ApiSuccess<unknown>>(
+    `/facilities/${facilityId}`,
+    payload
+  );
+}
+
 export async function updateFacilityCondition(
   facilityId: string,
   condition: FacilityCondition
@@ -190,11 +243,11 @@ export async function updateFacilityCondition(
     );
     return;
   }
+  // <-- YANG INI TETAP .patch
   await apiClient.patch<ApiSuccess<unknown>>(`/facilities/${facilityId}`, {
     condition,
   });
 }
-
 export async function deleteFacility(facilityId: string): Promise<void> {
   if (isMock()) {
     await new Promise((r) => setTimeout(r, 150));
