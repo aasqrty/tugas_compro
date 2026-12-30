@@ -66,7 +66,7 @@ func (h *ExpenseHandler) List(c fiber.Ctx) error {
 		limit = 20
 	}
 	offset := (page - 1) * limit
-	searchPattern := "%" + search + "%"
+	searchPattern := "%" + escapeSQLLike(search) + "%"
 
 	var total int
 	_ = h.DB.Get(&total, `
@@ -201,6 +201,16 @@ func (h *ExpenseHandler) Create(c fiber.Ctx) error {
 		log.Println("SQL ERROR Expense.Create:", err)
 		return models.SendError(c, fiber.StatusConflict, "CONFLICT", "Gagal mencatat pengeluaran")
 	}
+
+	LogAudit(h.DB, tenantID, &userID, "Expense", &newID, "CREATE", nil, fiber.Map{
+		"propertyId":        propertyID,
+		"expenseCategoryId": categoryID,
+		"categoryName":      categoryName,
+		"amount":            amount,
+		"expenseDate":       expenseDate,
+		"description":       description,
+		"status":            status,
+	}, c.IP())
 
 	return models.SendSuccess(c, fiber.StatusCreated, "Pengeluaran berhasil dicatat", fiber.Map{
 		"id":                strconv.FormatInt(newID, 10),

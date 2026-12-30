@@ -25,7 +25,7 @@ export function useCreateExpense() {
         queryKey: ["expenses", activePropertyId],
       });
       queryClient.invalidateQueries({
-        queryKey: ["dashboard-summary", activePropertyId],
+        queryKey: ["dashboard-summary"],
       });
     },
   });

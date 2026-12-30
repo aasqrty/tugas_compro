@@ -12,6 +12,22 @@ interface AuthState {
   setActivePropertyId: (propertyId: EntityId | null) => void;
   clearSession: () => void;
   hasRole: (allowedRoles: RoleCode[]) => boolean;
+  isAdmin: () => boolean;
+  isStaff: () => boolean;
+}
+
+function normalizeRoles(rawRoles?: unknown): RoleCode[] {
+  if (!Array.isArray(rawRoles) || rawRoles.length === 0) return [];
+  const hasAdmin = rawRoles.some((r) => {
+    const code = String(r).toUpperCase();
+    return (
+      code === "ADMIN" ||
+      code === "SUPER_ADMIN" ||
+      code === "PROPERTY_ADMIN" ||
+      code === "FINANCE"
+    );
+  });
+  return hasAdmin ? ["ADMIN"] : ["STAFF"];
 }
 
 export const useAuthStore = create<AuthState>()(
@@ -21,19 +37,39 @@ export const useAuthStore = create<AuthState>()(
       user: null,
       activePropertyId: "1",
 
-      setSession: (accessToken, user) =>
-        set({
+      setSession: (accessToken, user) => {
+        const roles = normalizeRoles(user?.roles);
+        const isStaffOnly = roles.includes("STAFF") && !roles.includes("ADMIN");
+        const assignedPropId = user?.assignedPropertyId
+          ? String(user.assignedPropertyId)
+          : null;
+
+        set((state) => ({
           accessToken,
           user: {
             ...user,
-            roles: Array.isArray(user?.roles) ? user.roles : [],
+            roles,
+            assignedPropertyId: assignedPropId,
           },
-        }),
+          activePropertyId:
+            isStaffOnly && assignedPropId
+              ? assignedPropId
+              : state.activePropertyId ?? "1",
+        }));
+      },
 
-      setActivePropertyId: (propertyId) =>
-        set({
-          activePropertyId: propertyId,
-        }),
+      setActivePropertyId: (propertyId) => {
+        const state = get();
+        const roles = state.user?.roles ?? [];
+        const isStaffOnly = roles.includes("STAFF") && !roles.includes("ADMIN");
+
+        if (isStaffOnly && state.user?.assignedPropertyId) {
+          set({ activePropertyId: String(state.user.assignedPropertyId) });
+          return;
+        }
+
+        set({ activePropertyId: propertyId });
+      },
 
       clearSession: () => {
         queryClient.clear();
@@ -48,6 +84,16 @@ export const useAuthStore = create<AuthState>()(
         const roles = get().user?.roles;
         if (!Array.isArray(roles)) return false;
         return roles.some((role) => allowedRoles.includes(role));
+      },
+
+      isAdmin: () => {
+        const roles = get().user?.roles ?? [];
+        return roles.includes("ADMIN");
+      },
+
+      isStaff: () => {
+        const roles = get().user?.roles ?? [];
+        return roles.includes("STAFF") && !roles.includes("ADMIN");
       },
     }),
     {

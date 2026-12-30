@@ -18,14 +18,10 @@ export function useComplaints() {
 
 export function useComplaintMutations() {
   const queryClient = useQueryClient();
-  const activePropertyId = useAuthStore(
-    (state) => state.activePropertyId ?? "1"
-  );
   const invalidate = () => {
-    queryClient.invalidateQueries({ queryKey: ["complaints", activePropertyId] });
-    queryClient.invalidateQueries({
-      queryKey: ["dashboard-summary", activePropertyId],
-    });
+    queryClient.invalidateQueries({ queryKey: ["complaints"] });
+    queryClient.invalidateQueries({ queryKey: ["master-complaints"] });
+    queryClient.invalidateQueries({ queryKey: ["dashboard-summary"] });
   };
 
   const createMutation = useMutation({

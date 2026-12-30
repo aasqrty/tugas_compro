@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"strings"
 
+	"pms-daun-air-backend/internal/middleware"
 	"pms-daun-air-backend/internal/models"
 
 	"github.com/gofiber/fiber/v3"
@@ -31,6 +32,7 @@ type UnitRow struct {
 	BasePrice         float64   `db:"-" json:"basePrice"`
 	Status            string    `db:"Status" json:"status"`
 	CurrentTenantName *string   `db:"CurrentTenantName" json:"currentTenantName,omitempty"`
+	IsDeleted         bool      `db:"IsDeleted" json:"isDeleted"`
 }
 
 type UnitRequest struct {
@@ -50,20 +52,35 @@ type UnitRequest struct {
 	Status      string            `json:"status"`
 }
 
-func (h *UnitHandler) ListByProperty(c fiber.Ctx) error {
+func (h *UnitHandler) List(c fiber.Ctx) error {
 	tenantID, _ := c.Locals("tenantId").(int64)
-	propertyID, err := strconv.ParseInt(c.Params("id"), 10, 64)
-	if err != nil {
-		return models.SendError(c, fiber.StatusBadRequest, "INVALID_ID", "ID properti tidak valid")
+	statusFilter := strings.TrimSpace(c.Query("status", ""))
+
+	deletedFlag := 0
+	if middleware.IsAdmin(c) {
+		qDeleted := strings.ToLower(strings.TrimSpace(c.Query("deleted", "")))
+		if qDeleted == "true" || qDeleted == "1" {
+			deletedFlag = 1
+		}
 	}
 
-	statusFilter := strings.TrimSpace(c.Query("status", ""))
+	var propertyID int64
+	if middleware.IsStaff(c) {
+		assignedID, ok := middleware.GetAssignedPropertyID(c)
+		if !ok {
+			return models.SendError(c, fiber.StatusForbidden, "UNASSIGNED_PROPERTY", "Akun staff belum ditugaskan ke properti mana pun")
+		}
+		propertyID = assignedID
+	} else if q := c.Query("propertyId"); q != "" {
+		propertyID, _ = strconv.ParseInt(q, 10, 64)
+	}
+
 	var items []UnitRow
-	err = h.DB.Select(&items, `
+	err := h.DB.Select(&items, `
 		SELECT u.UnitId, u.PropertyId, u.BuildingId, b.BuildingName,
 		       u.UnitTypeId, ut.UnitTypeName, u.UnitCode,
 		       u.Floor, u.Capacity, u.BaseRent, u.Status,
-		       tenantInfo.FullName AS CurrentTenantName
+		       tenantInfo.FullName AS CurrentTenantName, u.IsDeleted
 		FROM dbo.Unit u
 		INNER JOIN dbo.UnitType ut ON u.UnitTypeId = ut.UnitTypeId
 		LEFT JOIN dbo.Building b ON u.BuildingId = b.BuildingId
@@ -75,10 +92,72 @@ func (h *UnitHandler) ListByProperty(c fiber.Ctx) error {
 			WHERE rc.UnitId = u.UnitId AND rc.TenantId = u.TenantId AND rc.Status = 'ACTIVE'
 			ORDER BY cc.IsPrimary DESC, rc.ContractId DESC
 		) tenantInfo
-		WHERE u.PropertyId = @p1 AND u.TenantId = @p2 AND u.IsDeleted = 0
-		  AND (@p3 = '' OR u.Status = @p3)
+		WHERE u.TenantId = @p1 AND u.IsDeleted = @p2
+		  AND (@p3 = 0 OR u.PropertyId = @p3)
+		  AND (@p4 = '' OR u.Status = @p4)
 		ORDER BY u.UnitId DESC
-	`, propertyID, tenantID, statusFilter)
+	`, tenantID, deletedFlag, propertyID, statusFilter)
+	if err != nil {
+		log.Println("SQL ERROR Unit.List:", err)
+		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal memuat daftar unit")
+	}
+	if items == nil {
+		items = []UnitRow{}
+	}
+	for i := range items {
+		items[i].UnitName = items[i].UnitCode
+		items[i].FloorNumber = items[i].Floor
+		items[i].BasePrice = items[i].BaseRent
+	}
+
+	return models.SendSuccess(c, fiber.StatusOK, "Daftar unit berhasil dimuat", items, nil)
+}
+
+func (h *UnitHandler) ListByProperty(c fiber.Ctx) error {
+	tenantID, _ := c.Locals("tenantId").(int64)
+	propertyID, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil {
+		return models.SendError(c, fiber.StatusBadRequest, "INVALID_ID", "ID properti tidak valid")
+	}
+
+	deletedFlag := 0
+	if middleware.IsAdmin(c) {
+		qDeleted := strings.ToLower(strings.TrimSpace(c.Query("deleted", "")))
+		if qDeleted == "true" || qDeleted == "1" {
+			deletedFlag = 1
+		}
+	}
+
+	if middleware.IsStaff(c) {
+		assignedID, ok := middleware.GetAssignedPropertyID(c)
+		if !ok || propertyID != assignedID {
+			return models.SendError(c, fiber.StatusForbidden, "FORBIDDEN_PROPERTY", "Anda hanya dapat mengakses unit pada properti yang ditugaskan")
+		}
+		propertyID = assignedID
+	}
+
+	statusFilter := strings.TrimSpace(c.Query("status", ""))
+	var items []UnitRow
+	err = h.DB.Select(&items, `
+		SELECT u.UnitId, u.PropertyId, u.BuildingId, b.BuildingName,
+		       u.UnitTypeId, ut.UnitTypeName, u.UnitCode,
+		       u.Floor, u.Capacity, u.BaseRent, u.Status,
+		       tenantInfo.FullName AS CurrentTenantName, u.IsDeleted
+		FROM dbo.Unit u
+		INNER JOIN dbo.UnitType ut ON u.UnitTypeId = ut.UnitTypeId
+		LEFT JOIN dbo.Building b ON u.BuildingId = b.BuildingId
+		OUTER APPLY (
+			SELECT TOP 1 cust.FullName
+			FROM dbo.RentalContract rc
+			INNER JOIN dbo.ContractCustomer cc ON rc.ContractId = cc.ContractId
+			INNER JOIN dbo.Customer cust ON cc.CustomerId = cust.CustomerId
+			WHERE rc.UnitId = u.UnitId AND rc.TenantId = u.TenantId AND rc.Status = 'ACTIVE'
+			ORDER BY cc.IsPrimary DESC, rc.ContractId DESC
+		) tenantInfo
+		WHERE u.PropertyId = @p1 AND u.TenantId = @p2 AND u.IsDeleted = @p3
+		  AND (@p4 = '' OR u.Status = @p4)
+		ORDER BY u.UnitId DESC
+	`, propertyID, tenantID, deletedFlag, statusFilter)
 	if err != nil {
 		log.Println("SQL ERROR Unit.ListByProperty:", err)
 		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal memuat daftar unit")
@@ -102,12 +181,21 @@ func (h *UnitHandler) GetByID(c fiber.Ctx) error {
 		return models.SendError(c, fiber.StatusBadRequest, "INVALID_ID", "ID unit tidak valid")
 	}
 
+	var staffPropID int64
+	if middleware.IsStaff(c) {
+		assignedID, ok := middleware.GetAssignedPropertyID(c)
+		if !ok {
+			return models.SendError(c, fiber.StatusForbidden, "UNASSIGNED_PROPERTY", "Akun staff belum ditugaskan ke properti mana pun")
+		}
+		staffPropID = assignedID
+	}
+
 	var item UnitRow
 	err = h.DB.Get(&item, `
 		SELECT u.UnitId, u.PropertyId, u.BuildingId, b.BuildingName,
 		       u.UnitTypeId, ut.UnitTypeName, u.UnitCode,
 		       u.Floor, u.Capacity, u.BaseRent, u.Status,
-		       tenantInfo.FullName AS CurrentTenantName
+		       tenantInfo.FullName AS CurrentTenantName, u.IsDeleted
 		FROM dbo.Unit u
 		INNER JOIN dbo.UnitType ut ON u.UnitTypeId = ut.UnitTypeId
 		LEFT JOIN dbo.Building b ON u.BuildingId = b.BuildingId
@@ -120,7 +208,8 @@ func (h *UnitHandler) GetByID(c fiber.Ctx) error {
 			ORDER BY cc.IsPrimary DESC, rc.ContractId DESC
 		) tenantInfo
 		WHERE u.UnitId = @p1 AND u.TenantId = @p2 AND u.IsDeleted = 0
-	`, id, tenantID)
+		  AND (@p3 = 0 OR u.PropertyId = @p3)
+	`, id, tenantID, staffPropID)
 	if err != nil {
 		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Unit tidak ditemukan")
 	}
@@ -193,14 +282,18 @@ func (h *UnitHandler) Create(c fiber.Ctx) error {
 	}
 
 	// Validasi hierarki: jika buildingId diisi, pastikan gedung milik propertyId yang sama
-	if req.BuildingID.Value != nil && *req.BuildingID.Value > 0 {
-		var validBuilding int
-		_ = h.DB.Get(&validBuilding, `
-			SELECT COUNT(1) FROM dbo.Building
-			WHERE BuildingId = @p1 AND PropertyId = @p2 AND TenantId = @p3 AND IsDeleted = 0
-		`, *req.BuildingID.Value, propertyID, tenantID)
-		if validBuilding == 0 {
-			return models.SendError(c, fiber.StatusUnprocessableEntity, "HIERARCHY_MISMATCH", "Gedung yang dipilih tidak termasuk dalam properti ini")
+	if req.BuildingID.Value != nil {
+		if *req.BuildingID.Value == 0 {
+			req.BuildingID.Value = nil
+		} else {
+			var validBuilding int
+			_ = h.DB.Get(&validBuilding, `
+				SELECT COUNT(1) FROM dbo.Building
+				WHERE BuildingId = @p1 AND PropertyId = @p2 AND TenantId = @p3 AND IsDeleted = 0
+			`, *req.BuildingID.Value, propertyID, tenantID)
+			if validBuilding == 0 {
+				return models.SendError(c, fiber.StatusUnprocessableEntity, "HIERARCHY_MISMATCH", "Gedung yang dipilih tidak termasuk dalam properti ini")
+			}
 		}
 	}
 
@@ -240,6 +333,7 @@ func (h *UnitHandler) Create(c fiber.Ctx) error {
 		"baseRent":     baseRent,
 		"basePrice":    baseRent,
 		"status":       req.Status,
+		"isDeleted":    false,
 	}, nil)
 }
 
@@ -332,14 +426,18 @@ func (h *UnitHandler) Update(c fiber.Ctx) error {
 		buildingID = req.BuildingID.Value
 	}
 
-	if buildingID != nil && *buildingID > 0 {
-		var validBuilding int
-		_ = h.DB.Get(&validBuilding, `
-			SELECT COUNT(1) FROM dbo.Building
-			WHERE BuildingId = @p1 AND PropertyId = @p2 AND TenantId = @p3 AND IsDeleted = 0
-		`, *buildingID, existing.PropertyID, tenantID)
-		if validBuilding == 0 {
-			return models.SendError(c, fiber.StatusUnprocessableEntity, "HIERARCHY_MISMATCH", "Gedung yang dipilih tidak termasuk dalam properti unit ini")
+	if buildingID != nil {
+		if *buildingID == 0 {
+			buildingID = nil
+		} else {
+			var validBuilding int
+			_ = h.DB.Get(&validBuilding, `
+				SELECT COUNT(1) FROM dbo.Building
+				WHERE BuildingId = @p1 AND PropertyId = @p2 AND TenantId = @p3 AND IsDeleted = 0
+			`, *buildingID, existing.PropertyID, tenantID)
+			if validBuilding == 0 {
+				return models.SendError(c, fiber.StatusUnprocessableEntity, "HIERARCHY_MISMATCH", "Gedung yang dipilih tidak termasuk dalam properti unit ini")
+			}
 		}
 	}
 
@@ -360,7 +458,7 @@ func (h *UnitHandler) Update(c fiber.Ctx) error {
 		SELECT u.UnitId, u.PropertyId, u.BuildingId, b.BuildingName,
 		       u.UnitTypeId, ut.UnitTypeName, u.UnitCode,
 		       u.Floor, u.Capacity, u.BaseRent, u.Status,
-		       tenantInfo.FullName AS CurrentTenantName
+		       tenantInfo.FullName AS CurrentTenantName, u.IsDeleted
 		FROM dbo.Unit u
 		INNER JOIN dbo.UnitType ut ON u.UnitTypeId = ut.UnitTypeId
 		LEFT JOIN dbo.Building b ON u.BuildingId = b.BuildingId
@@ -413,5 +511,110 @@ func (h *UnitHandler) Delete(c fiber.Ctx) error {
 		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Unit tidak ditemukan")
 	}
 
-	return models.SendSuccess(c, fiber.StatusOK, "Unit berhasil dihapus", nil, nil)
+	LogAudit(h.DB, tenantID, &userID, "Unit", &id, "SOFT_DELETE", fiber.Map{
+		"isDeleted": false,
+		"status":    unitStatus,
+	}, fiber.Map{
+		"isDeleted": true,
+		"status":    "INACTIVE",
+	}, c.IP())
+
+	return models.SendSuccess(c, fiber.StatusOK, "Unit berhasil dipindahkan ke Tempat Sampah (Trash)", nil, nil)
+}
+
+func (h *UnitHandler) Restore(c fiber.Ctx) error {
+	tenantID, _ := c.Locals("tenantId").(int64)
+	userID, _ := c.Locals("userId").(int64)
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil {
+		return models.SendError(c, fiber.StatusBadRequest, "INVALID_ID", "ID unit tidak valid")
+	}
+
+	var target struct {
+		IsDeleted       bool  `db:"IsDeleted"`
+		PropertyDeleted bool  `db:"PropertyDeleted"`
+		BuildingDeleted *bool `db:"BuildingDeleted"`
+	}
+	if err := h.DB.Get(&target, `
+		SELECT u.IsDeleted, p.IsDeleted AS PropertyDeleted, b.IsDeleted AS BuildingDeleted
+		FROM dbo.Unit u
+		INNER JOIN dbo.Property p ON u.PropertyId = p.PropertyId
+		LEFT JOIN dbo.Building b ON u.BuildingId = b.BuildingId
+		WHERE u.UnitId = @p1 AND u.TenantId = @p2
+	`, id, tenantID); err != nil || !target.IsDeleted {
+		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Unit di Tempat Sampah tidak ditemukan")
+	}
+	if target.PropertyDeleted {
+		return models.SendError(c, fiber.StatusConflict, "PARENT_PROPERTY_DELETED", "Unit tidak dapat dipulihkan karena properti induknya masih berada di Tempat Sampah")
+	}
+	if target.BuildingDeleted != nil && *target.BuildingDeleted {
+		return models.SendError(c, fiber.StatusConflict, "PARENT_BUILDING_DELETED", "Unit tidak dapat dipulihkan karena gedung induknya masih berada di Tempat Sampah. Pulihkan gedung terlebih dahulu.")
+	}
+
+	_, err = h.DB.Exec(`
+		UPDATE dbo.Unit
+		SET IsDeleted = 0, Status = 'AVAILABLE', ModifiedDate = SYSDATETIME(), ModifiedBy = @p1
+		WHERE UnitId = @p2 AND TenantId = @p3 AND IsDeleted = 1
+	`, userID, id, tenantID)
+	if err != nil {
+		log.Println("SQL ERROR Unit.Restore:", err)
+		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal memulihkan unit")
+	}
+
+	LogAudit(h.DB, tenantID, &userID, "Unit", &id, "RESTORE", fiber.Map{
+		"isDeleted": true,
+	}, fiber.Map{
+		"isDeleted": false,
+		"status":    "AVAILABLE",
+	}, c.IP())
+
+	return models.SendSuccess(c, fiber.StatusOK, "Unit berhasil dipulihkan dari Tempat Sampah", nil, nil)
+}
+
+func (h *UnitHandler) PermanentDelete(c fiber.Ctx) error {
+	tenantID, _ := c.Locals("tenantId").(int64)
+	userID, _ := c.Locals("userId").(int64)
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil {
+		return models.SendError(c, fiber.StatusBadRequest, "INVALID_ID", "ID unit tidak valid")
+	}
+
+	var unit struct {
+		UnitCode  string `db:"UnitCode"`
+		IsDeleted bool   `db:"IsDeleted"`
+	}
+	if err := h.DB.Get(&unit, `
+		SELECT UnitCode, IsDeleted
+		FROM dbo.Unit
+		WHERE UnitId = @p1 AND TenantId = @p2
+	`, id, tenantID); err != nil {
+		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Unit tidak ditemukan")
+	}
+	if !unit.IsDeleted {
+		return models.SendError(c, fiber.StatusConflict, "NOT_IN_TRASH", "Pindahkan unit ke Tempat Sampah terlebih dahulu sebelum menghapus permanen")
+	}
+
+	var refCount int
+	_ = h.DB.Get(&refCount, `
+		SELECT
+			(SELECT COUNT(1) FROM dbo.RentalContract WHERE UnitId = @p1 AND TenantId = @p2) +
+			(SELECT COUNT(1) FROM dbo.Facility WHERE UnitId = @p1 AND TenantId = @p2)
+	`, id, tenantID)
+	if refCount > 0 {
+		return models.SendError(c, fiber.StatusConflict, "HAS_HISTORY", "Unit tidak dapat dihapus permanen karena memiliki riwayat kontrak atau masih terhubung dengan fasilitas.")
+	}
+
+	if _, err := h.DB.Exec(`
+		DELETE FROM dbo.Unit
+		WHERE UnitId = @p1 AND TenantId = @p2 AND IsDeleted = 1
+	`, id, tenantID); err != nil {
+		log.Println("SQL ERROR Unit.PermanentDelete:", err)
+		return models.SendError(c, fiber.StatusConflict, "FK_CONSTRAINT", "Unit tidak dapat dihapus permanen karena masih direferensikan oleh data transaksi lain")
+	}
+
+	LogAudit(h.DB, tenantID, &userID, "Unit", &id, "HARD_DELETE", fiber.Map{
+		"unitCode": unit.UnitCode,
+	}, nil, c.IP())
+
+	return models.SendSuccess(c, fiber.StatusOK, "Unit berhasil dihapus secara permanen", nil, nil)
 }

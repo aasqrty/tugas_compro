@@ -141,7 +141,7 @@ export default function PropertyDetailPage() {
   const [searchParams, setSearchParams] = useSearchParams();
   const activeTab = parseActiveTab(searchParams.get("tab"));
 
-  const isSuperAdmin = useAuthStore((state) => state.hasRole(["SUPER_ADMIN"]));
+  const isSuperAdmin = useAuthStore((state) => state.hasRole(["ADMIN"]));
 
   const { data: properties = EMPTY_PROPERTIES, isLoading: isPropertiesLoading } =
     usePropertiesList();

@@ -20,6 +20,7 @@ import type {
   PropertyItem,
   UnitItem,
 } from "@/features/properties/types/property.types";
+import { formatDateID } from "@/lib/date";
 import { formatRupiah } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth-store";
 import { useDashboardSummary } from "../hooks/useDashboardSummary";
@@ -138,11 +139,33 @@ function TableSkeletonRows({ rows = 4 }: { rows?: number }) {
 }
 
 export default function DashboardPage() {
-  const { data: properties = EMPTY_PROPERTIES, isLoading: isPropertiesLoading } =
+  const user = useAuthStore((state) => state.user);
+  const isStaff = useAuthStore((state) => state.isStaff());
+  const activePropertyId = useAuthStore(
+    (state) => state.activePropertyId ?? "1"
+  );
+  const assignedPropertyId = user?.assignedPropertyId
+    ? String(user.assignedPropertyId)
+    : activePropertyId;
+
+  const { data: rawProperties = EMPTY_PROPERTIES, isLoading: isPropertiesLoading } =
     usePropertiesList();
 
+  const properties = useMemo(() => {
+    if (!isStaff) return rawProperties;
+    const matched = rawProperties.filter((p) => p.id === assignedPropertyId);
+    if (matched.length > 0) return matched;
+    return [
+      {
+        id: assignedPropertyId,
+        propertyCode: user?.assignedPropertyName ?? `PROP-${assignedPropertyId}`,
+        name: user?.assignedPropertyName ?? `Property #${assignedPropertyId}`,
+      } as PropertyItem,
+    ];
+  }, [isStaff, rawProperties, assignedPropertyId, user?.assignedPropertyName]);
+
   const { data, isLoading, isError, refetch, isFetching } =
-    useDashboardSummary();
+    useDashboardSummary(isStaff ? assignedPropertyId : undefined);
 
   const unitQueries = useQueries({
     queries: properties.map((p) => ({
@@ -161,7 +184,7 @@ export default function DashboardPage() {
   });
 
   const hasFinancialAccess = useAuthStore((state) =>
-    state.hasRole(["SUPER_ADMIN", "PROPERTY_ADMIN"])
+    state.hasRole(["ADMIN"])
   );
 
   const isUnitsLoading =
@@ -425,12 +448,14 @@ export default function DashboardPage() {
           <h3 className="text-[18px] font-bold text-[#0F172A]">
             Room Overview
           </h3>
-          <Link
-            to="/properties"
-            className="text-sm font-normal text-[#166534] hover:underline"
-          >
-            View all
-          </Link>
+          {!isStaff && (
+            <Link
+              to="/properties"
+              className="text-sm font-normal text-[#166534] hover:underline"
+            >
+              View all
+            </Link>
+          )}
         </div>
 
         {isUnitsLoading ? (
@@ -529,7 +554,7 @@ export default function DashboardPage() {
                           </p>
                         </td>
                         <td className="px-4 py-3 text-[#64748B]">
-                          {inv.dueDate}
+                          {formatDateID(inv.dueDate)}
                         </td>
                         <td className="px-4 py-3 font-semibold text-[#0F172A] tabular-nums">
                           {formatRupiah(inv.amount)}
@@ -588,7 +613,7 @@ export default function DashboardPage() {
                           {item.requestNumber}
                         </p>
                         <p className="text-xs text-[#64748B]">
-                          {item.reportedDate}
+                          {formatDateID(item.reportedDate)}
                         </p>
                       </td>
                       <td className="px-4 py-3">

@@ -15,7 +15,11 @@ export default defineConfig({
     allowedHosts: true,
     proxy: {
       "/api": {
-        target: "http://localhost:8081", // Ganti 8080 dengan port backend Golang kamu
+        target: "http://localhost:8081",
+        changeOrigin: true,
+      },
+      "/uploads": {
+        target: "http://localhost:8081",
         changeOrigin: true,
       },
     },

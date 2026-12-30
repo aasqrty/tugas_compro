@@ -31,7 +31,7 @@ export default function UnitDetailPage() {
     (state) => state.activePropertyId ?? "1"
   );
   const canDeleteFacility = useAuthStore((state) =>
-    state.hasRole(["SUPER_ADMIN", "PROPERTY_ADMIN"])
+    state.hasRole(["ADMIN"])
   );
 
   const { data: unit, isLoading } = useUnitDetail(id);

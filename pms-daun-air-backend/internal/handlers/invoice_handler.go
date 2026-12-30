@@ -140,7 +140,7 @@ func (h *InvoiceHandler) List(c fiber.Ctx) error {
 		limit = 20
 	}
 	offset := (page - 1) * limit
-	searchPattern := "%" + search + "%"
+	searchPattern := "%" + escapeSQLLike(search) + "%"
 
 	var total int
 	_ = h.DB.Get(&total, `
@@ -302,7 +302,7 @@ func (h *InvoiceHandler) Create(c fiber.Ctx) error {
 	}
 
 	if dueDate < invoiceDate {
-		return models.SendError(c, fiber.StatusUnprocessableEntity, "VALIDATION_ERROR", "Tanggal jatuh tempo tidak boleh mendahului tanggal tagihan (CK_Invoice_DueDate)")
+		return models.SendError(c, fiber.StatusUnprocessableEntity, "VALIDATION_ERROR", "Tanggal jatuh tempo tidak boleh mendahului tanggal tagihan")
 	}
 
 	explicitAmountProvided := len(req.Items) > 0 || float64(req.SubTotal) > 0 || float64(req.TotalAmount) > 0 || float64(req.Amount) > 0
@@ -469,7 +469,7 @@ func (h *InvoiceHandler) AddDetail(c fiber.Ctx) error {
 	unitPrice := float64(req.UnitPrice)
 
 	if desc == "" || qty <= 0 || unitPrice < 0 {
-		return models.SendError(c, fiber.StatusUnprocessableEntity, "VALIDATION_ERROR", "Deskripsi wajib diisi, kuantitas > 0, dan harga satuan >= 0 (CK_InvoiceDetail_Quantity)")
+		return models.SendError(c, fiber.StatusUnprocessableEntity, "VALIDATION_ERROR", "Deskripsi wajib diisi, kuantitas harus lebih dari 0, dan harga satuan tidak boleh negatif")
 	}
 
 	tx, err := h.DB.Beginx()
@@ -574,6 +574,12 @@ func (h *InvoiceHandler) Issue(c fiber.Ctx) error {
 		log.Println("SQL ERROR Invoice.Issue:", err)
 		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal menerbitkan tagihan")
 	}
+
+	LogAudit(h.DB, tenantID, &userID, "Invoice", &invoiceID, "ISSUE", fiber.Map{
+		"status": status,
+	}, fiber.Map{
+		"status": "ISSUED",
+	}, c.IP())
 
 	return models.SendSuccess(c, fiber.StatusOK, "Tagihan berhasil diterbitkan (ISSUED)", fiber.Map{
 		"id":     strconv.FormatInt(invoiceID, 10),

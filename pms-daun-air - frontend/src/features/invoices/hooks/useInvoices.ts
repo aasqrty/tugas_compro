@@ -26,7 +26,7 @@ export function useInvoiceMutations() {
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["invoices", activePropertyId] });
     queryClient.invalidateQueries({
-      queryKey: ["dashboard-summary", activePropertyId],
+      queryKey: ["dashboard-summary"],
     });
   };
 

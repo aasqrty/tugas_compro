@@ -1,5 +1,6 @@
 import { Menu } from "lucide-react";
 import { useLocation } from "react-router-dom";
+import { NotificationBell } from "@/features/notifications/components/NotificationBell";
 import { useAuthStore } from "@/stores/auth-store";
 import type { RoleCode } from "@/types/auth";
 
@@ -8,9 +9,8 @@ type HeaderProps = {
 };
 
 const ROLE_LABELS: Record<RoleCode, string> = {
-  SUPER_ADMIN: "Super Admin",
-  PROPERTY_ADMIN: "Property Admin",
-  STAFF_OPERATIONAL: "Operational Staff",
+  ADMIN: "Admin",
+  STAFF: "Staff",
 };
 
 function getPageTitle(pathname: string, search: string): string {
@@ -21,15 +21,19 @@ function getPageTitle(pathname: string, search: string): string {
   if (pathname.startsWith("/units")) return "Rooms / Units";
   if (pathname.startsWith("/facilities")) return "Facilities";
   if (pathname.startsWith("/customers")) return "Residents";
+  if (pathname.startsWith("/requests")) return "Requests & Approval";
   if (pathname.startsWith("/contracts")) {
     if (tab === "STAYS") return "Check-in / out";
     return "Contracts";
   }
   if (pathname.startsWith("/invoices")) return "Invoices";
   if (pathname.startsWith("/expenses")) return "Expenses";
+  if (pathname.startsWith("/master-complaints")) return "Master Complaints";
   if (pathname.startsWith("/complaints")) return "Complaints";
   if (pathname.startsWith("/maintenance")) return "Maintenance";
   if (pathname.startsWith("/master-data")) return "Master Data";
+  if (pathname.startsWith("/staff")) return "Staff Accounts";
+  if (pathname.startsWith("/audit-logs")) return "Audit Logs";
   if (pathname.startsWith("/unauthorized")) return "Unauthorized";
   return "Dashboard";
 }
@@ -83,8 +87,10 @@ export function Header({ onMenuClick }: HeaderProps) {
         </h1>
       </div>
 
-      {/* Right: User Profile */}
+      {/* Right: Notification Bell + User Profile */}
       <div className="flex items-center gap-3">
+        <NotificationBell />
+
         <div
           aria-hidden="true"
           className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#DCFCE7] text-sm font-bold text-[#166534]"
@@ -98,6 +104,7 @@ export function Header({ onMenuClick }: HeaderProps) {
           </p>
           <p className="mt-0.5 text-xs leading-tight text-[#64748B]">
             {displayRole}
+            {user?.assignedPropertyName ? ` · ${user.assignedPropertyName}` : ""}
           </p>
         </div>
       </div>

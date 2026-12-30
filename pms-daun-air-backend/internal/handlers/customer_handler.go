@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"pms-daun-air-backend/internal/middleware"
 	"pms-daun-air-backend/internal/models"
 
 	"github.com/gofiber/fiber/v3"
@@ -70,6 +71,15 @@ type CustomerRequest struct {
 	EmergencyContactPhone    string  `json:"emergencyContactPhone"`
 }
 
+func maskIdentityNumber(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	runes := []rune(trimmed)
+	if len(runes) <= 8 {
+		return "****"
+	}
+	return string(runes[:4]) + strings.Repeat("*", len(runes)-8) + string(runes[len(runes)-4:])
+}
+
 func (h *CustomerHandler) attachEmergencyContacts(tenantID int64, items []CustomerRow) {
 	if len(items) == 0 {
 		return
@@ -103,6 +113,15 @@ func (h *CustomerHandler) List(c fiber.Ctx) error {
 	search := strings.TrimSpace(c.Query("search", ""))
 	status := strings.TrimSpace(c.Query("status", ""))
 
+	var staffPropID int64
+	if middleware.IsStaff(c) {
+		assignedID, ok := middleware.GetAssignedPropertyID(c)
+		if !ok {
+			return models.SendError(c, fiber.StatusForbidden, "UNASSIGNED_PROPERTY", "Akun staff belum ditugaskan ke properti mana pun")
+		}
+		staffPropID = assignedID
+	}
+
 	if page < 1 {
 		page = 1
 	}
@@ -110,15 +129,32 @@ func (h *CustomerHandler) List(c fiber.Ctx) error {
 		limit = 20
 	}
 	offset := (page - 1) * limit
-	searchPattern := "%" + search + "%"
+	searchPattern := "%" + escapeSQLLike(search) + "%"
 
 	var total int
 	_ = h.DB.Get(&total, `
-		SELECT COUNT(1) FROM dbo.Customer
-		WHERE TenantId = @p1 AND IsDeleted = 0
-		  AND (@p2 = '' OR Status = @p2)
-		  AND (@p3 = '' OR FullName LIKE @p4 OR CustomerCode LIKE @p4 OR Phone LIKE @p4 OR IdentityNumber LIKE @p4 OR Email LIKE @p4)
-	`, tenantID, status, search, searchPattern)
+		SELECT COUNT(1) FROM dbo.Customer c
+		WHERE c.TenantId = @p1 AND c.IsDeleted = 0
+		  AND (@p2 = '' OR c.Status = @p2)
+		  AND (@p3 = '' OR c.FullName LIKE @p4 OR c.CustomerCode LIKE @p4 OR c.Phone LIKE @p4 OR c.IdentityNumber LIKE @p4 OR c.Email LIKE @p4)
+		  AND (
+		      @p5 = 0
+		      OR EXISTS (
+		          SELECT 1 FROM dbo.ContractCustomer cc
+		          INNER JOIN dbo.RentalContract rc ON cc.ContractId = rc.ContractId
+		          WHERE cc.CustomerId = c.CustomerId AND rc.TenantId = c.TenantId AND rc.PropertyId = @p5
+		      )
+		      OR EXISTS (
+		          SELECT 1 FROM dbo.Complaint cp
+		          WHERE cp.ReporterCustomerId = c.CustomerId AND cp.TenantId = c.TenantId AND cp.PropertyId = @p5
+		      )
+		      OR NOT EXISTS (
+		          SELECT 1 FROM dbo.ContractCustomer cc2
+		          INNER JOIN dbo.RentalContract rc2 ON cc2.ContractId = rc2.ContractId
+		          WHERE cc2.CustomerId = c.CustomerId AND rc2.TenantId = c.TenantId AND rc2.PropertyId <> @p5
+		      )
+		  )
+	`, tenantID, status, search, searchPattern, staffPropID)
 
 	var items []CustomerRow
 	err := h.DB.Select(&items, `
@@ -132,15 +168,35 @@ func (h *CustomerHandler) List(c fiber.Ctx) error {
 			FROM dbo.ContractCustomer cc
 			INNER JOIN dbo.RentalContract rc ON cc.ContractId = rc.ContractId
 			INNER JOIN dbo.Unit u ON rc.UnitId = u.UnitId
-			WHERE cc.CustomerId = c.CustomerId AND rc.TenantId = c.TenantId AND rc.Status = 'ACTIVE'
+			WHERE cc.CustomerId = c.CustomerId
+			  AND rc.TenantId = c.TenantId
+			  AND rc.Status = 'ACTIVE'
+			  AND (@p7 = 0 OR rc.PropertyId = @p7)
 			ORDER BY rc.ContractId DESC
 		) activeUnit
 		WHERE c.TenantId = @p1 AND c.IsDeleted = 0
 		  AND (@p2 = '' OR c.Status = @p2)
 		  AND (@p3 = '' OR c.FullName LIKE @p4 OR c.CustomerCode LIKE @p4 OR c.Phone LIKE @p4 OR c.IdentityNumber LIKE @p4 OR c.Email LIKE @p4)
+		  AND (
+		      @p7 = 0
+		      OR EXISTS (
+		          SELECT 1 FROM dbo.ContractCustomer cc
+		          INNER JOIN dbo.RentalContract rc ON cc.ContractId = rc.ContractId
+		          WHERE cc.CustomerId = c.CustomerId AND rc.TenantId = c.TenantId AND rc.PropertyId = @p7
+		      )
+		      OR EXISTS (
+		          SELECT 1 FROM dbo.Complaint cp
+		          WHERE cp.ReporterCustomerId = c.CustomerId AND cp.TenantId = c.TenantId AND cp.PropertyId = @p7
+		      )
+		      OR NOT EXISTS (
+		          SELECT 1 FROM dbo.ContractCustomer cc2
+		          INNER JOIN dbo.RentalContract rc2 ON cc2.ContractId = rc2.ContractId
+		          WHERE cc2.CustomerId = c.CustomerId AND rc2.TenantId = c.TenantId AND rc2.PropertyId <> @p7
+		      )
+		  )
 		ORDER BY c.CustomerId DESC
 		OFFSET @p5 ROWS FETCH NEXT @p6 ROWS ONLY
-	`, tenantID, status, search, searchPattern, offset, limit)
+	`, tenantID, status, search, searchPattern, offset, limit, staffPropID)
 	if err != nil {
 		log.Println("SQL ERROR Customer.List:", err)
 		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal memuat daftar pelanggan")
@@ -149,6 +205,11 @@ func (h *CustomerHandler) List(c fiber.Ctx) error {
 		items = []CustomerRow{}
 	}
 	h.attachEmergencyContacts(tenantID, items)
+	if middleware.IsStaff(c) {
+		for i := range items {
+			items[i].IdentityNumber = maskIdentityNumber(items[i].IdentityNumber)
+		}
+	}
 
 	return models.SendSuccess(c, fiber.StatusOK, "Daftar pelanggan berhasil dimuat", items, &models.PaginationMeta{
 		Page:  page,
@@ -164,6 +225,15 @@ func (h *CustomerHandler) GetByID(c fiber.Ctx) error {
 		return models.SendError(c, fiber.StatusBadRequest, "INVALID_ID", "ID pelanggan tidak valid")
 	}
 
+	var staffPropID int64
+	if middleware.IsStaff(c) {
+		assignedID, ok := middleware.GetAssignedPropertyID(c)
+		if !ok {
+			return models.SendError(c, fiber.StatusForbidden, "UNASSIGNED_PROPERTY", "Akun staff belum ditugaskan ke properti mana pun")
+		}
+		staffPropID = assignedID
+	}
+
 	var item CustomerRow
 	err = h.DB.Get(&item, `
 		SELECT c.CustomerId, c.TenantId, c.CustomerCode, c.FullName, c.IdentityType, c.IdentityNumber,
@@ -176,16 +246,39 @@ func (h *CustomerHandler) GetByID(c fiber.Ctx) error {
 			FROM dbo.ContractCustomer cc
 			INNER JOIN dbo.RentalContract rc ON cc.ContractId = rc.ContractId
 			INNER JOIN dbo.Unit u ON rc.UnitId = u.UnitId
-			WHERE cc.CustomerId = c.CustomerId AND rc.TenantId = c.TenantId AND rc.Status = 'ACTIVE'
+			WHERE cc.CustomerId = c.CustomerId
+			  AND rc.TenantId = c.TenantId
+			  AND rc.Status = 'ACTIVE'
+			  AND (@p3 = 0 OR rc.PropertyId = @p3)
 			ORDER BY rc.ContractId DESC
 		) activeUnit
 		WHERE c.CustomerId = @p1 AND c.TenantId = @p2 AND c.IsDeleted = 0
-	`, id, tenantID)
+		  AND (
+		      @p3 = 0
+		      OR EXISTS (
+		          SELECT 1 FROM dbo.ContractCustomer cc
+		          INNER JOIN dbo.RentalContract rc ON cc.ContractId = rc.ContractId
+		          WHERE cc.CustomerId = c.CustomerId AND rc.TenantId = c.TenantId AND rc.PropertyId = @p3
+		      )
+		      OR EXISTS (
+		          SELECT 1 FROM dbo.Complaint cp
+		          WHERE cp.ReporterCustomerId = c.CustomerId AND cp.TenantId = c.TenantId AND cp.PropertyId = @p3
+		      )
+		      OR NOT EXISTS (
+		          SELECT 1 FROM dbo.ContractCustomer cc2
+		          INNER JOIN dbo.RentalContract rc2 ON cc2.ContractId = rc2.ContractId
+		          WHERE cc2.CustomerId = c.CustomerId AND rc2.TenantId = c.TenantId AND rc2.PropertyId <> @p3
+		      )
+		  )
+	`, id, tenantID, staffPropID)
 	if err != nil {
 		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Pelanggan tidak ditemukan")
 	}
 	rows := []CustomerRow{item}
 	h.attachEmergencyContacts(tenantID, rows)
+	if middleware.IsStaff(c) {
+		rows[0].IdentityNumber = maskIdentityNumber(rows[0].IdentityNumber)
+	}
 
 	return models.SendSuccess(c, fiber.StatusOK, "Detail pelanggan berhasil dimuat", rows[0], nil)
 }
@@ -385,9 +478,9 @@ func (h *CustomerHandler) Update(c fiber.Ctx) error {
 		SET FullName = COALESCE(NULLIF(@p1, ''), FullName),
 		    IdentityType = COALESCE(NULLIF(@p2, ''), IdentityType),
 		    IdentityNumber = COALESCE(NULLIF(@p3, ''), IdentityNumber),
-		    Email = @p4,
+		    Email = COALESCE(@p4, Email),
 		    Phone = COALESCE(NULLIF(@p5, ''), Phone),
-		    Address = @p6,
+		    Address = COALESCE(@p6, Address),
 		    CustomerType = COALESCE(NULLIF(@p7, ''), CustomerType),
 		    Status = COALESCE(NULLIF(@p8, ''), Status),
 		    ModifiedDate = SYSDATETIME(),
@@ -404,7 +497,29 @@ func (h *CustomerHandler) Update(c fiber.Ctx) error {
 		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Pelanggan tidak ditemukan")
 	}
 
-	return models.SendSuccess(c, fiber.StatusOK, "Data pelanggan berhasil diperbarui", fiber.Map{"id": id}, nil)
+	var updated CustomerRow
+	if err := h.DB.Get(&updated, `
+		SELECT c.CustomerId, c.TenantId, c.CustomerCode, c.FullName, c.IdentityType, c.IdentityNumber,
+		       c.Email, c.Phone, c.Address, c.CustomerType, c.Status,
+		       activeUnit.UnitCode AS ActiveUnitCode,
+		       CONVERT(VARCHAR(10), c.CreatedDate, 23) AS CreatedAt
+		FROM dbo.Customer c
+		OUTER APPLY (
+			SELECT TOP 1 u.UnitCode
+			FROM dbo.ContractCustomer cc
+			INNER JOIN dbo.RentalContract rc ON cc.ContractId = rc.ContractId
+			INNER JOIN dbo.Unit u ON rc.UnitId = u.UnitId
+			WHERE cc.CustomerId = c.CustomerId AND rc.TenantId = c.TenantId AND rc.Status = 'ACTIVE'
+			ORDER BY rc.ContractId DESC
+		) activeUnit
+		WHERE c.CustomerId = @p1 AND c.TenantId = @p2
+	`, id, tenantID); err == nil {
+		list := []CustomerRow{updated}
+		h.attachEmergencyContacts(tenantID, list)
+		return models.SendSuccess(c, fiber.StatusOK, "Data pelanggan berhasil diperbarui", list[0], nil)
+	}
+
+	return models.SendSuccess(c, fiber.StatusOK, "Data pelanggan berhasil diperbarui", fiber.Map{"id": strconv.FormatInt(id, 10)}, nil)
 }
 
 func (h *CustomerHandler) Delete(c fiber.Ctx) error {
@@ -413,6 +528,17 @@ func (h *CustomerHandler) Delete(c fiber.Ctx) error {
 	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
 	if err != nil {
 		return models.SendError(c, fiber.StatusBadRequest, "INVALID_ID", "ID pelanggan tidak valid")
+	}
+
+	var activeContracts int
+	_ = h.DB.Get(&activeContracts, `
+		SELECT COUNT(1)
+		FROM dbo.ContractCustomer cc
+		INNER JOIN dbo.RentalContract rc ON cc.ContractId = rc.ContractId
+		WHERE cc.CustomerId = @p1 AND rc.TenantId = @p2 AND rc.Status = 'ACTIVE'
+	`, id, tenantID)
+	if activeContracts > 0 {
+		return models.SendError(c, fiber.StatusUnprocessableEntity, "CUSTOMER_HAS_ACTIVE_CONTRACT", "Penghuni tidak dapat dihapus karena masih terikat pada kontrak sewa aktif")
 	}
 
 	res, err := h.DB.Exec(`

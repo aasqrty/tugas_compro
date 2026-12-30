@@ -1,12 +1,15 @@
 package handlers
 
 import (
+	"encoding/json"
 	"fmt"
 	"log"
+	"math"
 	"strconv"
 	"strings"
 	"time"
 
+	"pms-daun-air-backend/internal/middleware"
 	"pms-daun-air-backend/internal/models"
 
 	"github.com/gofiber/fiber/v3"
@@ -26,6 +29,9 @@ func (n *NullableFlexFloat64) UnmarshalJSON(b []byte) error {
 	v, err := strconv.ParseFloat(s, 64)
 	if err != nil {
 		return err
+	}
+	if math.IsNaN(v) || math.IsInf(v, 0) {
+		return fmt.Errorf("angka desimal tidak valid")
 	}
 	n.Value = &v
 	return nil
@@ -157,7 +163,18 @@ func (h *MaintenanceHandler) List(c fiber.Ctx) error {
 	search := strings.TrimSpace(c.Query("search", ""))
 
 	var propertyID int64
-	if p := c.Params("id"); p != "" {
+	if middleware.IsStaff(c) {
+		assignedID, ok := middleware.GetAssignedPropertyID(c)
+		if !ok {
+			return models.SendError(c, fiber.StatusForbidden, "UNASSIGNED_PROPERTY", "Akun staff belum ditugaskan ke properti mana pun")
+		}
+		if p := c.Params("id"); p != "" {
+			if paramID, err := strconv.ParseInt(p, 10, 64); err != nil || paramID != assignedID {
+				return models.SendError(c, fiber.StatusForbidden, "FORBIDDEN_PROPERTY", "Anda tidak memiliki akses ke data pemeliharaan properti lain")
+			}
+		}
+		propertyID = assignedID
+	} else if p := c.Params("id"); p != "" {
 		propertyID, _ = strconv.ParseInt(p, 10, 64)
 	} else if q := c.Query("propertyId"); q != "" {
 		propertyID, _ = strconv.ParseInt(q, 10, 64)
@@ -170,7 +187,7 @@ func (h *MaintenanceHandler) List(c fiber.Ctx) error {
 		limit = 20
 	}
 	offset := (page - 1) * limit
-	searchPattern := "%" + search + "%"
+	searchPattern := "%" + escapeSQLLike(search) + "%"
 
 	var total int
 	_ = h.DB.Get(&total, `
@@ -228,6 +245,15 @@ func (h *MaintenanceHandler) GetByID(c fiber.Ctx) error {
 		return models.SendError(c, fiber.StatusBadRequest, "INVALID_ID", "ID maintenance tidak valid")
 	}
 
+	var staffPropID int64
+	if middleware.IsStaff(c) {
+		assignedID, ok := middleware.GetAssignedPropertyID(c)
+		if !ok {
+			return models.SendError(c, fiber.StatusForbidden, "UNASSIGNED_PROPERTY", "Akun staff belum ditugaskan ke properti mana pun")
+		}
+		staffPropID = assignedID
+	}
+
 	var item MaintenanceRow
 	err = h.DB.Get(&item, `
 		SELECT mr.RequestId, mr.TenantId, mr.PropertyId, p.PropertyName,
@@ -244,7 +270,8 @@ func (h *MaintenanceHandler) GetByID(c fiber.Ctx) error {
 		LEFT JOIN dbo.Facility f ON mr.FacilityId = f.FacilityId
 		LEFT JOIN dbo.Unit fu ON f.UnitId = fu.UnitId
 		WHERE mr.RequestId = @p1 AND mr.TenantId = @p2
-	`, id, tenantID)
+		  AND (@p3 = 0 OR mr.PropertyId = @p3)
+	`, id, tenantID, staffPropID)
 	if err != nil {
 		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Tiket maintenance tidak ditemukan")
 	}
@@ -268,23 +295,57 @@ func (h *MaintenanceHandler) Create(c fiber.Ctx) error {
 	}
 
 	propertyID := int64(req.PropertyID)
-	if p := c.Params("id"); p != "" {
-		propertyID, _ = strconv.ParseInt(p, 10, 64)
-	}
-	if propertyID == 0 && req.UnitID.Value != nil {
-		_ = h.DB.Get(&propertyID, `SELECT PropertyId FROM dbo.Unit WHERE UnitId = @p1 AND TenantId = @p2`, *req.UnitID.Value, tenantID)
-	}
-	if propertyID == 0 && req.FacilityID.Value != nil {
-		_ = h.DB.Get(&propertyID, `SELECT PropertyId FROM dbo.Facility WHERE FacilityId = @p1 AND TenantId = @p2`, *req.FacilityID.Value, tenantID)
-	}
-	if propertyID == 0 {
-		_ = h.DB.Get(&propertyID, `SELECT TOP 1 PropertyId FROM dbo.Property WHERE TenantId = @p1 AND IsDeleted = 0 ORDER BY PropertyId ASC`, tenantID)
+	if middleware.IsStaff(c) {
+		assignedID, ok := middleware.GetAssignedPropertyID(c)
+		if !ok {
+			return models.SendError(c, fiber.StatusForbidden, "UNASSIGNED_PROPERTY", "Akun staff belum ditugaskan ke properti mana pun")
+		}
+		propertyID = assignedID
+	} else {
+		if p := c.Params("id"); p != "" {
+			propertyID, _ = strconv.ParseInt(p, 10, 64)
+		}
+		if propertyID == 0 && req.UnitID.Value != nil && *req.UnitID.Value > 0 {
+			_ = h.DB.Get(&propertyID, `SELECT PropertyId FROM dbo.Unit WHERE UnitId = @p1 AND TenantId = @p2 AND IsDeleted = 0`, *req.UnitID.Value, tenantID)
+		}
+		if propertyID == 0 && req.FacilityID.Value != nil && *req.FacilityID.Value > 0 {
+			_ = h.DB.Get(&propertyID, `SELECT PropertyId FROM dbo.Facility WHERE FacilityId = @p1 AND TenantId = @p2 AND IsDeleted = 0`, *req.FacilityID.Value, tenantID)
+		}
+		if propertyID == 0 {
+			_ = h.DB.Get(&propertyID, `SELECT TOP 1 PropertyId FROM dbo.Property WHERE TenantId = @p1 AND IsDeleted = 0 ORDER BY PropertyId ASC`, tenantID)
+		}
 	}
 
 	var facilityName *string
 	var unitCode *string
 	unitIDPtr := req.UnitID.Value
-	if req.FacilityID.Value != nil && *req.FacilityID.Value > 0 {
+	if unitIDPtr != nil && *unitIDPtr == 0 {
+		unitIDPtr = nil
+	}
+	facilityIDPtr := req.FacilityID.Value
+	if facilityIDPtr != nil && *facilityIDPtr == 0 {
+		facilityIDPtr = nil
+	}
+
+	// Validasi lintas-hierarki: Unit harus milik PropertyId yang sama
+	if unitIDPtr != nil {
+		var unitInfo struct {
+			PropertyID int64  `db:"PropertyId"`
+			UnitCode   string `db:"UnitCode"`
+		}
+		if err := h.DB.Get(&unitInfo, `
+			SELECT PropertyId, UnitCode
+			FROM dbo.Unit
+			WHERE UnitId = @p1 AND TenantId = @p2 AND IsDeleted = 0
+		`, *unitIDPtr, tenantID); err != nil || unitInfo.PropertyID != propertyID {
+			return models.SendError(c, fiber.StatusUnprocessableEntity, "HIERARCHY_MISMATCH", "Unit yang dipilih tidak termasuk dalam properti aktif")
+		}
+		unitCode = &unitInfo.UnitCode
+	}
+
+	// Validasi lintas-hierarki: Facility harus milik PropertyId yang sama,
+	// dan bila UnitId juga diisi maka Facility.UnitId harus NULL atau sama dengan UnitId
+	if facilityIDPtr != nil {
 		var facInfo struct {
 			PropertyID   int64   `db:"PropertyId"`
 			UnitID       *int64  `db:"UnitId"`
@@ -296,13 +357,16 @@ func (h *MaintenanceHandler) Create(c fiber.Ctx) error {
 			FROM dbo.Facility f
 			LEFT JOIN dbo.Unit u ON f.UnitId = u.UnitId
 			WHERE f.FacilityId = @p1 AND f.TenantId = @p2 AND f.IsDeleted = 0
-		`, *req.FacilityID.Value, tenantID); err != nil || facInfo.PropertyID != propertyID {
+		`, *facilityIDPtr, tenantID); err != nil || facInfo.PropertyID != propertyID {
 			return models.SendError(c, fiber.StatusUnprocessableEntity, "HIERARCHY_MISMATCH", "Fasilitas tidak ditemukan pada properti aktif")
 		}
+		if unitIDPtr != nil && facInfo.UnitID != nil && *facInfo.UnitID != *unitIDPtr {
+			return models.SendError(c, fiber.StatusUnprocessableEntity, "HIERARCHY_MISMATCH", "Fasilitas yang dipilih terikat pada unit lain dan tidak sesuai dengan unit yang dipilih")
+		}
 		facilityName = &facInfo.FacilityName
-		unitCode = facInfo.UnitCode
 		if unitIDPtr == nil {
 			unitIDPtr = facInfo.UnitID
+			unitCode = facInfo.UnitCode
 		}
 	}
 
@@ -332,11 +396,11 @@ func (h *MaintenanceHandler) Create(c fiber.Ctx) error {
 		)
 		OUTPUT INSERTED.RequestId
 		VALUES (@p1, @p2, @p3, @p4, @p5, @p6, @p7, @p8, @p9, @p10, @p11)
-	`, tenantID, propertyID, unitIDPtr, req.FacilityID.Value, reqNumber,
+	`, tenantID, propertyID, unitIDPtr, facilityIDPtr, reqNumber,
 		description, priority, status, req.EstimatedCost.Value, req.ActualCost.Value, userID)
 	if err != nil {
 		log.Println("SQL ERROR Maintenance.Create:", err)
-		return models.SendError(c, fiber.StatusConflict, "CONFLICT", "Gagal membuat tiket maintenance (pastikan status valid: SUBMITTED/ACKNOWLEDGED/IN_PROGRESS/RESOLVED/REJECTED/CANCELLED)")
+		return models.SendError(c, fiber.StatusConflict, "CONFLICT", "Gagal membuat tiket pemeliharaan. Periksa kembali status dan data lokasi yang dipilih.")
 	}
 
 	today := time.Now().Format("2006-01-02")
@@ -345,7 +409,7 @@ func (h *MaintenanceHandler) Create(c fiber.Ctx) error {
 		"propertyId":    strconv.FormatInt(propertyID, 10),
 		"unitId":        formatIDPtr(unitIDPtr),
 		"unitCode":      unitCode,
-		"facilityId":    formatIDPtr(req.FacilityID.Value),
+		"facilityId":    formatIDPtr(facilityIDPtr),
 		"facilityName":  facilityName,
 		"requestNumber": reqNumber,
 		"description":   description,
@@ -373,6 +437,9 @@ func (h *MaintenanceHandler) Update(c fiber.Ctx) error {
 		return models.SendError(c, fiber.StatusBadRequest, "INVALID_ID", "ID maintenance tidak valid")
 	}
 
+	var rawMap map[string]any
+	_ = json.Unmarshal(c.Body(), &rawMap)
+
 	var req MaintenanceRequestPayload
 	if err := c.Bind().Body(&req); err != nil {
 		return models.SendError(c, fiber.StatusBadRequest, "INVALID_PAYLOAD", "Format JSON tidak valid")
@@ -385,6 +452,90 @@ func (h *MaintenanceHandler) Update(c fiber.Ctx) error {
 	priority := strings.TrimSpace(strings.ToUpper(req.Priority))
 	status := normalizeMaintenanceStatus(req.Status, "")
 
+	var staffPropID int64
+	if middleware.IsStaff(c) {
+		assignedID, ok := middleware.GetAssignedPropertyID(c)
+		if !ok {
+			return models.SendError(c, fiber.StatusForbidden, "UNASSIGNED_PROPERTY", "Akun staff belum ditugaskan ke properti mana pun")
+		}
+		staffPropID = assignedID
+	}
+
+	var existing struct {
+		PropertyID int64  `db:"PropertyId"`
+		UnitID     *int64 `db:"UnitId"`
+		FacilityID *int64 `db:"FacilityId"`
+	}
+	if err := h.DB.Get(&existing, `
+		SELECT PropertyId, UnitId, FacilityId
+		FROM dbo.MaintenanceRequest
+		WHERE RequestId = @p1 AND TenantId = @p2
+		  AND (@p3 = 0 OR PropertyId = @p3)
+	`, id, tenantID, staffPropID); err != nil {
+		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Tiket maintenance tidak ditemukan")
+	}
+
+	if int64(req.PropertyID) > 0 && int64(req.PropertyID) != existing.PropertyID {
+		return models.SendError(c, fiber.StatusUnprocessableEntity, "HIERARCHY_MISMATCH", "Properti tiket maintenance tidak sesuai")
+	}
+
+	effectiveUnitID := existing.UnitID
+	effectiveFacilityID := existing.FacilityID
+	_, hasUnitKey := rawMap["unitId"]
+	_, hasFacilityKey := rawMap["facilityId"]
+
+	if hasUnitKey {
+		if req.UnitID.Value == nil || *req.UnitID.Value == 0 {
+			effectiveUnitID = nil
+		} else {
+			var unitPropID int64
+			if err := h.DB.Get(&unitPropID, `
+				SELECT PropertyId FROM dbo.Unit
+				WHERE UnitId = @p1 AND TenantId = @p2 AND IsDeleted = 0
+			`, *req.UnitID.Value, tenantID); err != nil || unitPropID != existing.PropertyID {
+				return models.SendError(c, fiber.StatusUnprocessableEntity, "HIERARCHY_MISMATCH", "Unit yang dipilih tidak termasuk dalam properti tiket ini")
+			}
+			effectiveUnitID = req.UnitID.Value
+		}
+	}
+
+	if hasFacilityKey {
+		if req.FacilityID.Value == nil || *req.FacilityID.Value == 0 {
+			effectiveFacilityID = nil
+		} else {
+			var facInfo struct {
+				PropertyID int64  `db:"PropertyId"`
+				UnitID     *int64 `db:"UnitId"`
+			}
+			if err := h.DB.Get(&facInfo, `
+				SELECT PropertyId, UnitId FROM dbo.Facility
+				WHERE FacilityId = @p1 AND TenantId = @p2 AND IsDeleted = 0
+			`, *req.FacilityID.Value, tenantID); err != nil || facInfo.PropertyID != existing.PropertyID {
+				return models.SendError(c, fiber.StatusUnprocessableEntity, "HIERARCHY_MISMATCH", "Fasilitas yang dipilih tidak termasuk dalam properti tiket ini")
+			}
+			effectiveFacilityID = req.FacilityID.Value
+			if !hasUnitKey && effectiveUnitID == nil && facInfo.UnitID != nil {
+				effectiveUnitID = facInfo.UnitID
+			}
+		}
+	}
+
+	if (hasUnitKey || hasFacilityKey) && effectiveUnitID != nil && effectiveFacilityID != nil {
+		var facInfo struct {
+			PropertyID int64  `db:"PropertyId"`
+			UnitID     *int64 `db:"UnitId"`
+		}
+		if err := h.DB.Get(&facInfo, `
+			SELECT PropertyId, UnitId FROM dbo.Facility
+			WHERE FacilityId = @p1 AND TenantId = @p2 AND IsDeleted = 0
+		`, *effectiveFacilityID, tenantID); err != nil || facInfo.PropertyID != existing.PropertyID {
+			return models.SendError(c, fiber.StatusUnprocessableEntity, "HIERARCHY_MISMATCH", "Fasilitas tidak ditemukan pada properti tiket ini")
+		}
+		if facInfo.UnitID != nil && *facInfo.UnitID != *effectiveUnitID {
+			return models.SendError(c, fiber.StatusUnprocessableEntity, "HIERARCHY_MISMATCH", "Fasilitas yang dipilih terikat pada unit lain dan tidak sesuai dengan unit tiket ini")
+		}
+	}
+
 	// Perubahan Status akan otomatis dicatat oleh trigger trg_MaintenanceRequest_LogStatusChange
 	res, err := h.DB.Exec(`
 		UPDATE dbo.MaintenanceRequest
@@ -393,14 +544,17 @@ func (h *MaintenanceHandler) Update(c fiber.Ctx) error {
 		    Status = COALESCE(NULLIF(@p3, ''), Status),
 		    EstimatedCost = COALESCE(@p4, EstimatedCost),
 		    ActualCost = COALESCE(@p5, ActualCost),
+		    UnitId = @p6,
+		    FacilityId = @p7,
 		    CompletedDate = CASE
 		        WHEN COALESCE(NULLIF(@p3, ''), Status) = 'RESOLVED' THEN COALESCE(CompletedDate, SYSDATETIME())
 		        ELSE CompletedDate
 		    END,
 		    ModifiedDate = SYSDATETIME(),
-		    ModifiedBy = @p6
-		WHERE RequestId = @p7 AND TenantId = @p8
-	`, description, priority, status, req.EstimatedCost.Value, req.ActualCost.Value, userID, id, tenantID)
+		    ModifiedBy = @p8
+		WHERE RequestId = @p9 AND TenantId = @p10
+		  AND (@p11 = 0 OR PropertyId = @p11)
+	`, description, priority, status, req.EstimatedCost.Value, req.ActualCost.Value, effectiveUnitID, effectiveFacilityID, userID, id, tenantID, staffPropID)
 	if err != nil {
 		log.Println("SQL ERROR Maintenance.Update:", err)
 		return models.SendError(c, fiber.StatusConflict, "CONFLICT", "Gagal memperbarui tiket maintenance")

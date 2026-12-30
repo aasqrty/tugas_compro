@@ -56,6 +56,7 @@ const STATUS_TO_TONE: Record<string, StatusBadgeTone> = {
   BELUM_CHECK_IN: "warning",
 
   // Danger group
+  CRITICAL: "danger",
   HIGH: "danger",
   TERMINATED: "danger",
   REJECTED: "danger",
@@ -92,6 +93,7 @@ const STATUS_LABELS: Record<string, string> = {
   FAIR: "Fair",
   UNDER_REPAIR: "Under Repair",
   DAMAGED: "Damaged",
+  CRITICAL: "Critical",
   HIGH: "High",
   MEDIUM: "Medium",
   LOW: "Low",

@@ -11,17 +11,42 @@ import type {
 
 import type { ApiSuccess } from "@/types/api";
 
+function mapRawRoleCode(raw: string): RoleCode | null {
+  const code = raw.trim().toUpperCase();
+  if (!code) return null;
+  if (
+    code === "ADMIN" ||
+    code === "SUPER_ADMIN" ||
+    code === "PROPERTY_ADMIN" ||
+    code === "FINANCE"
+  ) {
+    return "ADMIN";
+  }
+  if (
+    code === "STAFF" ||
+    code === "STAFF_OPERATIONAL" ||
+    code === "TECHNICIAN"
+  ) {
+    return "STAFF";
+  }
+  return null;
+}
+
 function normalizeRoles(rawRoles: unknown): RoleCode[] {
   if (!Array.isArray(rawRoles)) return [];
-  return rawRoles
+  const mapped = rawRoles
     .map((item) => {
-      if (typeof item === "string") return item as RoleCode;
+      if (typeof item === "string") return mapRawRoleCode(item);
       if (item && typeof item === "object" && "roleCode" in item) {
-        return (item as Role).roleCode;
+        return mapRawRoleCode(String((item as Role).roleCode ?? ""));
       }
       return null;
     })
     .filter((role): role is RoleCode => Boolean(role));
+
+  if (mapped.includes("ADMIN")) return ["ADMIN"];
+  if (mapped.includes("STAFF")) return ["STAFF"];
+  return [];
 }
 
 type RawLoginData = Partial<AuthSession> & {

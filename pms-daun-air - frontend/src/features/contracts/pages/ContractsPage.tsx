@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { useQueries } from "@tanstack/react-query";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
 import { FilePlus2, LogIn, LogOut } from "lucide-react";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 import { Button } from "@/components/ui/button";
@@ -15,6 +15,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { DataTable, type ColumnDef } from "@/components/ui/DataTable";
+import { formatDateID } from "@/lib/date";
 import { formatRupiah } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth-store";
 import {
@@ -22,6 +23,19 @@ import {
   useUnits,
 } from "@/features/properties/hooks/useProperties";
 import { useCustomers } from "@/features/customers/hooks/useCustomers";
+import {
+  createStaffRequest,
+  type StaffRequestEntityType,
+  type StaffRequestItem,
+} from "@/features/staff-requests/api/staff-request.api";
+import {
+  DeleteStaffRequestDialog,
+  StaffRequestStatusCell,
+} from "@/features/staff-requests/components/StaffRequestStatusCell";
+import {
+  parseStaffRequestPayload,
+  useStaffModuleRequests,
+} from "@/features/staff-requests/hooks/useStaffModuleRequests";
 import { fetchContractsByProperty } from "../api/contract.api";
 import { useContractMutations } from "../hooks/useContracts";
 import { CheckInDialog } from "../components/CheckInDialog";
@@ -30,22 +44,152 @@ import type {
   UnitItem,
 } from "@/features/properties/types/property.types";
 import type { CustomerItem } from "@/features/customers/types/customer.types";
-import type { RentalContractItem } from "../types/contract.types";
+import type {
+  ContractCustomerMember,
+  PaymentFrequency,
+  RentalContractItem,
+} from "../types/contract.types";
 
 const EMPTY_PROPERTIES: PropertyItem[] = [];
 const EMPTY_UNITS: UnitItem[] = [];
 const EMPTY_CUSTOMERS: CustomerItem[] = [];
 
+const CONTRACT_ENTITY_TYPES: StaffRequestEntityType[] = ["CONTRACT"];
+const STAY_ENTITY_TYPES: StaffRequestEntityType[] = [
+  "STAY_CHECKIN",
+  "STAY_CHECKOUT",
+];
+
+type ContractTableRow = RentalContractItem & {
+  _requestMeta?: {
+    variant: "CREATE_PENDING" | "CREATE_REJECTED" | "TARGET_PENDING";
+    request: StaffRequestItem;
+  };
+};
+
+function getFrequencySuffix(freq?: string): string {
+  switch ((freq ?? "").toUpperCase()) {
+    case "DAILY":
+      return "/hari";
+    case "YEARLY":
+      return "/thn";
+    default:
+      return "/bln";
+  }
+}
+
+function buildSyntheticContractRow(
+  req: StaffRequestItem,
+  variant: "CREATE_PENDING" | "CREATE_REJECTED",
+  units: UnitItem[],
+  customers: CustomerItem[]
+): ContractTableRow {
+  const p = parseStaffRequestPayload<Record<string, unknown>>(req.payloadJson);
+  const unitId = String(p.unitId ?? "");
+  const matchedUnit = units.find((u) => u.id === unitId);
+  const summaryUnitMatch = req.summary.match(/Unit\s+([^\s(]+)/i);
+  const unitCode =
+    matchedUnit?.unitCode ?? summaryUnitMatch?.[1] ?? (unitId || "-");
+
+  const rawOccupants = Array.isArray(p.occupants) ? p.occupants : [];
+  let members: ContractCustomerMember[] = [];
+  if (rawOccupants.length > 0) {
+    members = rawOccupants.map((item, idx) => {
+      const occ =
+        item && typeof item === "object"
+          ? (item as Record<string, unknown>)
+          : {};
+      const cid = String(occ.customerId ?? "");
+      const matchedCust = cid ? customers.find((c) => c.id === cid) : undefined;
+      return {
+        customerId: cid || `new-${req.id}-${idx}`,
+        customerName:
+          String(occ.fullName ?? "").trim() ||
+          matchedCust?.fullName ||
+          `Penghuni ${idx + 1}`,
+        isPrimary: Boolean(occ.isPrimary ?? idx === 0),
+      };
+    });
+  } else if (p.primaryCustomerId) {
+    const primaryId = String(p.primaryCustomerId);
+    const found = customers.find((c) => c.id === primaryId);
+    members = [
+      {
+        customerId: primaryId,
+        customerName: found?.fullName ?? "Penghuni Utama",
+        isPrimary: true,
+      },
+    ];
+  }
+
+  const rawFreq = String(p.paymentFrequency ?? "MONTHLY").toUpperCase();
+  const paymentFrequency: PaymentFrequency =
+    rawFreq === "DAILY" || rawFreq === "YEARLY" ? rawFreq : "MONTHLY";
+
+  return {
+    id: `sr-${req.id}`,
+    contractNumber:
+      variant === "CREATE_PENDING" ? "PENGAJUAN KONTRAK" : "PENGAJUAN DITOLAK",
+    propertyId: req.propertyId,
+    unitId,
+    unitCode,
+    members,
+    startDate: String(p.startDate ?? ""),
+    endDate: String(p.endDate ?? ""),
+    monthlyRent: Number(p.monthlyRent ?? p.rentAmount ?? 0),
+    depositAmount: Number(p.depositAmount ?? 0),
+    paymentFrequency,
+    contractStatus: "ACTIVE",
+    _requestMeta: { variant, request: req },
+  };
+}
+
 export default function ContractsPage() {
+  const queryClient = useQueryClient();
   const [searchParams] = useSearchParams();
   const isStaysView = searchParams.get("tab")?.toUpperCase() === "STAYS";
 
+  const user = useAuthStore((state) => state.user);
+  const isStaff = useAuthStore((state) => state.isStaff());
   const activePropertyId = useAuthStore(
     (state) => state.activePropertyId ?? "1"
   );
+  const assignedPropertyId = user?.assignedPropertyId
+    ? String(user.assignedPropertyId)
+    : activePropertyId;
 
-  const { data: properties = EMPTY_PROPERTIES, isLoading: isPropertiesLoading } =
-    usePropertiesList();
+  const {
+    requests: staffRequests,
+    isRequestsLoading,
+    pendingCreateRequests,
+    rejectedCreateRequests,
+    deletingRequest,
+    setDeletingRequest,
+    confirmDeleteRequest,
+    isDeletingRequest,
+    deleteError,
+    clearDeleteError,
+  } = useStaffModuleRequests(
+    isStaysView ? STAY_ENTITY_TYPES : CONTRACT_ENTITY_TYPES
+  );
+
+  const {
+    data: rawProperties = EMPTY_PROPERTIES,
+    isLoading: isPropertiesLoading,
+  } = usePropertiesList();
+
+  const properties = useMemo(() => {
+    if (!isStaff) return rawProperties;
+    const matched = rawProperties.filter((p) => p.id === assignedPropertyId);
+    if (matched.length > 0) return matched;
+    return [
+      {
+        id: assignedPropertyId,
+        name: user?.assignedPropertyName || `Property #${assignedPropertyId}`,
+      } as PropertyItem,
+    ];
+  }, [isStaff, rawProperties, assignedPropertyId, user?.assignedPropertyName]);
+
   const { data: customers = EMPTY_CUSTOMERS } = useCustomers();
   const {
     createContractMutation,
@@ -53,25 +197,33 @@ export default function ContractsPage() {
     checkOutStayMutation,
   } = useContractMutations();
 
-  // Muat kontrak dari semua properti agar lintas properti tetap terlihat
+  const targetPropertyIds = useMemo(() => {
+    if (isStaff) return [assignedPropertyId];
+    return properties.map((p) => p.id);
+  }, [isStaff, assignedPropertyId, properties]);
+
   const contractQueries = useQueries({
-    queries: properties.map((p) => ({
-      queryKey: ["contracts", p.id],
-      queryFn: () => fetchContractsByProperty(p.id),
+    queries: targetPropertyIds.map((propId) => ({
+      queryKey: ["contracts", propId],
+      queryFn: () => fetchContractsByProperty(propId),
       staleTime: 60 * 1000,
     })),
   });
 
   const isLoading =
-    isPropertiesLoading || contractQueries.some((q) => q.isLoading);
+    (!isStaff && isPropertiesLoading) ||
+    contractQueries.some((q) => q.isLoading);
 
   const propertyMap = useMemo(() => {
     const map: Record<string, string> = {};
     for (const p of properties) {
       map[p.id] = p.name;
     }
+    if (isStaff && user?.assignedPropertyName) {
+      map[assignedPropertyId] = user.assignedPropertyName;
+    }
     return map;
-  }, [properties]);
+  }, [properties, isStaff, assignedPropertyId, user?.assignedPropertyName]);
 
   const allContracts = useMemo(() => {
     const combined: RentalContractItem[] = [];
@@ -92,9 +244,12 @@ export default function ContractsPage() {
   const [stayCustomerId, setStayCustomerId] = useState("");
   const [stayError, setStayError] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [requestNotice, setRequestNotice] = useState<string | null>(null);
+  const [isSubmittingRequest, setIsSubmittingRequest] = useState(false);
 
-  const resolvedModalPropertyId =
-    modalPropertyId || properties[0]?.id || activePropertyId;
+  const resolvedModalPropertyId = isStaff
+    ? assignedPropertyId
+    : modalPropertyId || properties[0]?.id || activePropertyId;
   const { data: modalUnits = EMPTY_UNITS } = useUnits(resolvedModalPropertyId);
 
   const availableUnits = useMemo(
@@ -103,14 +258,80 @@ export default function ContractsPage() {
   );
 
   const filteredContracts = useMemo(() => {
+    if (isStaff) return allContracts;
     if (propertyFilter === "ALL") return allContracts;
     return allContracts.filter((c) => c.propertyId === propertyFilter);
-  }, [allContracts, propertyFilter]);
+  }, [allContracts, propertyFilter, isStaff]);
+
+  const displayRows = useMemo<ContractTableRow[]>(() => {
+    if (!isStaff) return filteredContracts;
+
+    if (!isStaysView) {
+      const pendingRows = pendingCreateRequests.map((req) =>
+        buildSyntheticContractRow(req, "CREATE_PENDING", modalUnits, customers)
+      );
+      const rejectedRows = rejectedCreateRequests.map((req) =>
+        buildSyntheticContractRow(req, "CREATE_REJECTED", modalUnits, customers)
+      );
+      return [...pendingRows, ...rejectedRows, ...filteredContracts];
+    }
+
+    const pendingStayReqs = staffRequests.filter(
+      (r) =>
+        r.status === "PENDING" &&
+        (r.entityType === "STAY_CHECKIN" || r.entityType === "STAY_CHECKOUT")
+    );
+
+    return filteredContracts.map((contract) => {
+      const matched = pendingStayReqs.find((r) => {
+        const p = parseStaffRequestPayload<Record<string, unknown>>(
+          r.payloadJson
+        );
+        if (r.entityType === "STAY_CHECKIN") {
+          return (
+            String(r.targetEntityId ?? "") === contract.id ||
+            String(p.contractId ?? "") === contract.id
+          );
+        }
+        if (r.entityType === "STAY_CHECKOUT") {
+          const stayId = contract.stay?.id ? String(contract.stay.id) : "";
+          return (
+            (stayId !== "" &&
+              (String(r.targetEntityId ?? "") === stayId ||
+                String(p.stayId ?? "") === stayId)) ||
+            String(r.targetEntityId ?? "") === contract.id
+          );
+        }
+        return false;
+      });
+
+      if (!matched) return contract;
+      return {
+        ...contract,
+        _requestMeta: {
+          variant: "TARGET_PENDING",
+          request: matched,
+        },
+      };
+    });
+  }, [
+    isStaff,
+    isStaysView,
+    filteredContracts,
+    pendingCreateRequests,
+    rejectedCreateRequests,
+    staffRequests,
+    modalUnits,
+    customers,
+  ]);
 
   const handleOpenCreateContract = () => {
     setErrorBanner(null);
-    const defaultPropId =
-      propertyFilter !== "ALL"
+    clearDeleteError();
+    setRequestNotice(null);
+    const defaultPropId = isStaff
+      ? assignedPropertyId
+      : propertyFilter !== "ALL"
         ? propertyFilter
         : properties.some((p) => p.id === activePropertyId)
           ? activePropertyId
@@ -127,6 +348,8 @@ export default function ContractsPage() {
     const primaryMember =
       contract.members.find((m) => m.isPrimary) ?? contract.members[0];
     setErrorBanner(null);
+    clearDeleteError();
+    setRequestNotice(null);
     setStayError(null);
     setStayCustomerId(
       mode === "CHECK_IN" ? (primaryMember?.customerId ?? "") : ""
@@ -148,14 +371,64 @@ export default function ContractsPage() {
     setStayError(null);
   };
 
+  const isStayPending =
+    checkInStayMutation.isPending ||
+    checkOutStayMutation.isPending ||
+    isSubmittingRequest;
+
   const handleStaySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!stayModal || !stayDate) return;
-    if (checkInStayMutation.isPending || checkOutStayMutation.isPending) return;
+    if (!stayModal || !stayDate || isStayPending) return;
 
     try {
       setErrorBanner(null);
+      clearDeleteError();
+      setRequestNotice(null);
       setStayError(null);
+
+      if (isStaff) {
+        setIsSubmittingRequest(true);
+        if (stayModal.mode === "CHECK_IN") {
+          if (!stayCustomerId) {
+            throw new Error("Pilih penghuni yang melakukan Check-In.");
+          }
+          await createStaffRequest({
+            propertyId: stayModal.contract.propertyId,
+            entityType: "STAY_CHECKIN",
+            actionType: "CREATE",
+            targetEntityId: stayModal.contract.id,
+            summary: `Pengajuan Check-In ${stayModal.contract.contractNumber} (${formatDateID(stayDate)})`,
+            payload: {
+              contractId: stayModal.contract.id,
+              customerId: stayCustomerId,
+              checkInDate: stayDate,
+            },
+          });
+        } else {
+          const stayId = stayModal.contract.stay?.id;
+          if (!stayId) {
+            throw new Error("Data masa inap (Stay ID) tidak ditemukan.");
+          }
+          await createStaffRequest({
+            propertyId: stayModal.contract.propertyId,
+            entityType: "STAY_CHECKOUT",
+            actionType: "UPDATE",
+            targetEntityId: stayId,
+            summary: `Pengajuan Check-Out ${stayModal.contract.contractNumber} (${formatDateID(stayDate)})`,
+            payload: {
+              stayId,
+              checkOutDate: stayDate,
+            },
+          });
+        }
+        await queryClient.invalidateQueries({ queryKey: ["staff-requests"] });
+        setRequestNotice(
+          "Pengajuan Check-In/Check-Out berhasil dikirim ke Admin (PENDING)."
+        );
+        closeStayModal();
+        return;
+      }
+
       if (stayModal.mode === "CHECK_IN") {
         if (!stayCustomerId) {
           throw new Error("Pilih penghuni yang melakukan Check-In.");
@@ -183,10 +456,12 @@ export default function ContractsPage() {
           : "Gagal memproses perubahan masa inap.";
       setStayError(msg);
       setErrorBanner(msg);
+    } finally {
+      setIsSubmittingRequest(false);
     }
   };
 
-  const columns: ColumnDef<RentalContractItem>[] = [
+  const columns: ColumnDef<ContractTableRow>[] = [
     {
       key: "contractNumber",
       header: "Kontrak & Kamar",
@@ -225,10 +500,11 @@ export default function ContractsPage() {
       render: (row) => (
         <div>
           <p className="text-xs">
-            {row.startDate} s/d {row.endDate}
+            {formatDateID(row.startDate)} s/d {formatDateID(row.endDate)}
           </p>
           <p className="text-xs font-semibold">
-            {formatRupiah(row.monthlyRent)}/bln
+            {formatRupiah(row.monthlyRent)}
+            {getFrequencySuffix(row.paymentFrequency)}
           </p>
         </div>
       ),
@@ -237,22 +513,55 @@ export default function ContractsPage() {
       key: "stay",
       header: "Masa Inap (Stay)",
       render: (row) => {
+        if (row._requestMeta?.variant === "CREATE_PENDING") {
+          return (
+            <span className="text-xs text-amber-700">
+              Menunggu persetujuan kontrak
+            </span>
+          );
+        }
+        if (row._requestMeta?.variant === "CREATE_REJECTED") {
+          return (
+            <span className="text-xs text-red-600">
+              Pengajuan kontrak ditolak
+            </span>
+          );
+        }
+
+        const pendingStayNote =
+          row._requestMeta?.variant === "TARGET_PENDING" ? (
+            <p className="mt-1 text-[11px] font-medium text-amber-700">
+              Pengajuan{" "}
+              {row._requestMeta.request.entityType === "STAY_CHECKIN"
+                ? "Check-In"
+                : "Check-Out"}{" "}
+              menunggu Admin
+            </p>
+          ) : null;
+
         if (!row.stay) {
-          return <StatusBadge status="NOT_CHECKED_IN" label="Belum Check-In" />;
+          return (
+            <div>
+              <StatusBadge status="NOT_CHECKED_IN" label="Belum Check-In" />
+              {pendingStayNote}
+            </div>
+          );
         }
         return row.stay.stayStatus === "ACTIVE" ? (
           <div>
             <StatusBadge status="STAY_ACTIVE" label="Stay Active" />
             <p className="mt-1 text-[11px] text-muted-foreground">
-              Masuk: {row.stay.checkInDate}
+              Masuk: {formatDateID(row.stay.checkInDate)}
             </p>
+            {pendingStayNote}
           </div>
         ) : (
           <div>
             <StatusBadge status="CHECKED_OUT" label="Checked Out" />
             <p className="mt-1 text-[11px] text-muted-foreground">
-              Keluar: {row.stay.checkOutDate}
+              Keluar: {formatDateID(row.stay.checkOutDate)}
             </p>
+            {pendingStayNote}
           </div>
         );
       },
@@ -263,13 +572,20 @@ export default function ContractsPage() {
             key: "actions",
             header: "Aksi Stay",
             className: "text-right",
-            render: (row: RentalContractItem) => {
+            render: (row: ContractTableRow) => {
+              if (row._requestMeta?.variant === "TARGET_PENDING") {
+                return (
+                  <Button size="sm" variant="outline" disabled>
+                    Menunggu Review
+                  </Button>
+                );
+              }
               if (!row.stay) {
                 return (
                   <Button
                     size="sm"
                     onClick={() => openStayModal("CHECK_IN", row)}
-                    disabled={checkInStayMutation.isPending}
+                    disabled={isStayPending}
                   >
                     <LogIn className="mr-1.5 h-3.5 w-3.5" />
                     Check-In
@@ -282,7 +598,7 @@ export default function ContractsPage() {
                     variant="outline"
                     size="sm"
                     onClick={() => openStayModal("CHECK_OUT", row)}
-                    disabled={checkOutStayMutation.isPending}
+                    disabled={isStayPending}
                   >
                     <LogOut className="mr-1.5 h-3.5 w-3.5" />
                     Check-Out
@@ -298,10 +614,32 @@ export default function ContractsPage() {
           },
         ]
       : []),
+    ...(isStaff
+      ? [
+          {
+            key: "requestStatus",
+            header: "Status Request",
+            className: "text-right",
+            render: (row: ContractTableRow) =>
+              row._requestMeta ? (
+                <StaffRequestStatusCell
+                  variant={row._requestMeta.variant}
+                  request={row._requestMeta.request}
+                  onDelete={(req) => {
+                    clearDeleteError();
+                    setDeletingRequest(req);
+                  }}
+                  isDeleting={isDeletingRequest}
+                />
+              ) : (
+                <StaffRequestStatusCell variant="APPROVED" />
+              ),
+          },
+        ]
+      : []),
   ];
 
-  const isStayPending =
-    checkInStayMutation.isPending || checkOutStayMutation.isPending;
+  const activeError = errorBanner || deleteError;
 
   return (
     <div className="space-y-6">
@@ -318,40 +656,54 @@ export default function ContractsPage() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <select
-            aria-label="Filter properti"
-            value={propertyFilter}
-            onChange={(e) => setPropertyFilter(e.target.value)}
-            className="h-9 rounded-lg border border-input bg-background px-3 text-sm"
-          >
-            <option value="ALL">Semua Properti</option>
-            {properties.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
+          {!isStaff && (
+            <select
+              aria-label="Filter properti"
+              value={propertyFilter}
+              onChange={(e) => setPropertyFilter(e.target.value)}
+              className="h-9 rounded-lg border border-input bg-background px-3 text-sm"
+            >
+              <option value="ALL">Semua Properti</option>
+              {properties.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          )}
 
           {!isStaysView && (
             <Button onClick={handleOpenCreateContract}>
               <FilePlus2 className="mr-1.5 h-4 w-4" />
-              Terbitkan Kontrak
+              {isStaff ? "Ajukan Kontrak" : "Terbitkan Kontrak"}
             </Button>
           )}
         </div>
       </div>
 
-      {errorBanner && (
+      {activeError && (
         <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
-          {errorBanner}
+          {activeError}
+        </div>
+      )}
+
+      {requestNotice && (
+        <div className="rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+          {requestNotice}
         </div>
       )}
 
       <DataTable
         columns={columns}
-        data={filteredContracts}
+        data={displayRows}
         keyExtractor={(row) => row.id}
-        isLoading={isLoading}
+        isLoading={isLoading || isRequestsLoading}
+        rowClassName={(row) =>
+          row._requestMeta?.variant === "CREATE_PENDING" ||
+          row._requestMeta?.variant === "TARGET_PENDING"
+            ? "bg-amber-50/40"
+            : undefined
+        }
         emptyMessage={
           isStaysView
             ? "Belum ada data masa inap (Check-In / Check-Out) tercatat."
@@ -368,9 +720,36 @@ export default function ContractsPage() {
         availableUnits={availableUnits}
         customers={customers}
         onSubmitContract={async (values) => {
-          if (createContractMutation.isPending) return;
+          if (createContractMutation.isPending || isSubmittingRequest) return;
           try {
             setErrorBanner(null);
+            clearDeleteError();
+            setRequestNotice(null);
+
+            if (isStaff) {
+              setIsSubmittingRequest(true);
+              const unitCode =
+                availableUnits.find((u) => u.id === values.unitId)?.unitCode ??
+                values.unitId;
+              await createStaffRequest({
+                propertyId: resolvedModalPropertyId,
+                entityType: "CONTRACT",
+                actionType: "CREATE",
+                summary: `Pengajuan kontrak baru Unit ${unitCode} (${formatDateID(values.startDate)} s/d ${formatDateID(values.endDate)})`,
+                payload: {
+                  propertyId: resolvedModalPropertyId,
+                  ...values,
+                },
+              });
+              await queryClient.invalidateQueries({
+                queryKey: ["staff-requests"],
+              });
+              setRequestNotice(
+                "Pengajuan kontrak berhasil dikirim ke Admin (PENDING)."
+              );
+              return;
+            }
+
             await createContractMutation.mutateAsync({
               propertyId: resolvedModalPropertyId,
               ...values,
@@ -380,9 +759,11 @@ export default function ContractsPage() {
               err instanceof Error ? err.message : "Gagal menerbitkan kontrak."
             );
             throw err;
+          } finally {
+            setIsSubmittingRequest(false);
           }
         }}
-        isSubmitting={createContractMutation.isPending}
+        isSubmitting={createContractMutation.isPending || isSubmittingRequest}
       />
 
       <Dialog
@@ -401,7 +782,7 @@ export default function ContractsPage() {
             <DialogDescription>
               {stayModal?.mode === "CHECK_IN"
                 ? `Catat tanggal masuk penghuni untuk Unit ${stayModal.contract.unitCode}.`
-                : `Tanggal masuk: ${stayModal?.contract.stay?.checkInDate}. Tanggal keluar wajib sama atau setelah tanggal masuk.`}
+                : `Tanggal masuk: ${formatDateID(stayModal?.contract.stay?.checkInDate)}. Tanggal keluar wajib sama atau setelah tanggal masuk.`}
             </DialogDescription>
           </DialogHeader>
 
@@ -461,13 +842,26 @@ export default function ContractsPage() {
                 {isStayPending
                   ? "Memproses..."
                   : stayModal?.mode === "CHECK_IN"
-                    ? "Konfirmasi Check-In"
-                    : "Konfirmasi Check-Out"}
+                    ? isStaff
+                      ? "Ajukan Check-In"
+                      : "Konfirmasi Check-In"
+                    : isStaff
+                      ? "Ajukan Check-Out"
+                      : "Konfirmasi Check-Out"}
               </Button>
             </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>
+
+      <DeleteStaffRequestDialog
+        request={deletingRequest}
+        isDeleting={isDeletingRequest}
+        onOpenChange={(open) => {
+          if (!open) setDeletingRequest(null);
+        }}
+        onConfirm={confirmDeleteRequest}
+      />
     </div>
   );
 }

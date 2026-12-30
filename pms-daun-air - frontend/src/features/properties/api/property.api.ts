@@ -53,6 +53,7 @@ let MOCK_PROPERTIES: PropertyItem[] = [
     totalUnits: 60,
   },
 ];
+let MOCK_DELETED_PROPERTIES: PropertyItem[] = [];
 
 let MOCK_BUILDINGS: BuildingItem[] = [
   {
@@ -77,6 +78,7 @@ let MOCK_BUILDINGS: BuildingItem[] = [
     totalFloors: 6,
   },
 ];
+let MOCK_DELETED_BUILDINGS: BuildingItem[] = [];
 
 let MOCK_UNIT_TYPES: UnitTypeMaster[] = [
   {
@@ -174,6 +176,7 @@ let MOCK_UNITS: UnitItem[] = [
     notes: "Siap huni area Jakarta Selatan",
   },
 ];
+let MOCK_DELETED_UNITS: UnitItem[] = [];
 
 const isMock = () => import.meta.env.VITE_USE_MOCK === "true";
 
@@ -304,10 +307,53 @@ export async function updateProperty(
 export async function deleteProperty(propertyId: string): Promise<void> {
   if (isMock()) {
     await new Promise((r) => setTimeout(r, 200));
+    const target = MOCK_PROPERTIES.find((p) => p.id === propertyId);
+    if (target) {
+      MOCK_DELETED_PROPERTIES = [target, ...MOCK_DELETED_PROPERTIES];
+    }
     MOCK_PROPERTIES = MOCK_PROPERTIES.filter((p) => p.id !== propertyId);
     return;
   }
   await apiClient.delete(`/properties/${propertyId}`);
+}
+
+export async function fetchDeletedProperties(): Promise<PropertyItem[]> {
+  if (isMock()) {
+    await new Promise((r) => setTimeout(r, 150));
+    return [...MOCK_DELETED_PROPERTIES];
+  }
+  const res = await apiClient.get<ApiSuccess<unknown>>("/properties", {
+    params: { deleted: true },
+  });
+  return unwrapApiList<PropertyItem>(unwrapApiData(res));
+}
+
+export async function restoreProperty(propertyId: string): Promise<void> {
+  if (isMock()) {
+    await new Promise((r) => setTimeout(r, 200));
+    const target = MOCK_DELETED_PROPERTIES.find((p) => p.id === propertyId);
+    if (target) {
+      MOCK_PROPERTIES = [...MOCK_PROPERTIES, target];
+    }
+    MOCK_DELETED_PROPERTIES = MOCK_DELETED_PROPERTIES.filter(
+      (p) => p.id !== propertyId
+    );
+    return;
+  }
+  await apiClient.patch(`/properties/${propertyId}/restore`);
+}
+
+export async function permanentDeleteProperty(
+  propertyId: string
+): Promise<void> {
+  if (isMock()) {
+    await new Promise((r) => setTimeout(r, 200));
+    MOCK_DELETED_PROPERTIES = MOCK_DELETED_PROPERTIES.filter(
+      (p) => p.id !== propertyId
+    );
+    return;
+  }
+  await apiClient.delete(`/properties/${propertyId}/permanent`);
 }
 
 // Buildings — CRUD /properties/:id/buildings
@@ -382,10 +428,64 @@ export async function deleteBuilding(
 ): Promise<void> {
   if (isMock()) {
     await new Promise((r) => setTimeout(r, 200));
+    const target = MOCK_BUILDINGS.find((b) => b.id === buildingId);
+    if (target) {
+      MOCK_DELETED_BUILDINGS = [target, ...MOCK_DELETED_BUILDINGS];
+    }
     MOCK_BUILDINGS = MOCK_BUILDINGS.filter((b) => b.id !== buildingId);
     return;
   }
   await apiClient.delete(`/properties/${propertyId}/buildings/${buildingId}`);
+}
+
+export async function fetchDeletedBuildingsByProperty(
+  propertyId: string
+): Promise<BuildingItem[]> {
+  if (isMock()) {
+    await new Promise((r) => setTimeout(r, 150));
+    return MOCK_DELETED_BUILDINGS.filter((b) => b.propertyId === propertyId);
+  }
+  const res = await apiClient.get<ApiSuccess<unknown>>(
+    `/properties/${propertyId}/buildings`,
+    { params: { deleted: true } }
+  );
+  return unwrapApiList<BuildingItem>(unwrapApiData(res));
+}
+
+export async function restoreBuilding(
+  propertyId: string,
+  buildingId: string
+): Promise<void> {
+  if (isMock()) {
+    await new Promise((r) => setTimeout(r, 200));
+    const target = MOCK_DELETED_BUILDINGS.find((b) => b.id === buildingId);
+    if (target) {
+      MOCK_BUILDINGS = [...MOCK_BUILDINGS, target];
+    }
+    MOCK_DELETED_BUILDINGS = MOCK_DELETED_BUILDINGS.filter(
+      (b) => b.id !== buildingId
+    );
+    return;
+  }
+  await apiClient.patch(
+    `/properties/${propertyId}/buildings/${buildingId}/restore`
+  );
+}
+
+export async function permanentDeleteBuilding(
+  propertyId: string,
+  buildingId: string
+): Promise<void> {
+  if (isMock()) {
+    await new Promise((r) => setTimeout(r, 200));
+    MOCK_DELETED_BUILDINGS = MOCK_DELETED_BUILDINGS.filter(
+      (b) => b.id !== buildingId
+    );
+    return;
+  }
+  await apiClient.delete(
+    `/properties/${propertyId}/buildings/${buildingId}/permanent`
+  );
 }
 
 // Master Unit Types — CRUD /master/unit-types
@@ -565,7 +665,11 @@ export async function updateUnit(
         const building = nextBuildingId
           ? MOCK_BUILDINGS.find((b) => b.id === nextBuildingId)
           : undefined;
-        if (hasBuildingId && nextBuildingId && (!building || building.propertyId !== u.propertyId)) {
+        if (
+          hasBuildingId &&
+          nextBuildingId &&
+          (!building || building.propertyId !== u.propertyId)
+        ) {
           throw new Error(
             "HIERARCHY_MISMATCH: Gedung tidak termasuk dalam properti aktif."
           );
@@ -611,8 +715,47 @@ export async function deleteUnit(unitId: string): Promise<void> {
         `Unit ${target.unitCode} berstatus OCCUPIED dan tidak dapat dihapus.`
       );
     }
+    if (target) {
+      MOCK_DELETED_UNITS = [target, ...MOCK_DELETED_UNITS];
+    }
     MOCK_UNITS = MOCK_UNITS.filter((u) => u.id !== unitId);
     return;
   }
   await apiClient.delete(`/units/${unitId}`);
+}
+
+export async function fetchDeletedUnitsByProperty(
+  propertyId: string
+): Promise<UnitItem[]> {
+  if (isMock()) {
+    await new Promise((r) => setTimeout(r, 150));
+    return MOCK_DELETED_UNITS.filter((u) => u.propertyId === propertyId);
+  }
+  const res = await apiClient.get<ApiSuccess<unknown>>(
+    `/properties/${propertyId}/units`,
+    { params: { deleted: true } }
+  );
+  return unwrapApiList<UnitItem>(unwrapApiData(res));
+}
+
+export async function restoreUnit(unitId: string): Promise<void> {
+  if (isMock()) {
+    await new Promise((r) => setTimeout(r, 200));
+    const target = MOCK_DELETED_UNITS.find((u) => u.id === unitId);
+    if (target) {
+      MOCK_UNITS = [{ ...target, status: "AVAILABLE" }, ...MOCK_UNITS];
+    }
+    MOCK_DELETED_UNITS = MOCK_DELETED_UNITS.filter((u) => u.id !== unitId);
+    return;
+  }
+  await apiClient.patch(`/units/${unitId}/restore`);
+}
+
+export async function permanentDeleteUnit(unitId: string): Promise<void> {
+  if (isMock()) {
+    await new Promise((r) => setTimeout(r, 200));
+    MOCK_DELETED_UNITS = MOCK_DELETED_UNITS.filter((u) => u.id !== unitId);
+    return;
+  }
+  await apiClient.delete(`/units/${unitId}/permanent`);
 }

@@ -1,4 +1,4 @@
-export type ComplaintSeverity = "LOW" | "MEDIUM" | "HIGH";
+export type ComplaintSeverity = "LOW" | "MEDIUM" | "HIGH" | "CRITICAL";
 export type ComplaintStatus = "OPEN" | "IN_PROGRESS" | "RESOLVED";
 
 export interface ComplaintItem {
@@ -15,4 +15,6 @@ export interface ComplaintItem {
   resolutionSummary?: string;
   resolvedDate?: string;
   createdAt: string;
+  propertyName?: string;
+  imageUrl?: string | null;
 }

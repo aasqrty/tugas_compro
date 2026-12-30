@@ -9,25 +9,25 @@ export interface DemoAccount {
 
 export const demoAccounts: DemoAccount[] = [
   {
-    email: "superadmin@daunair.test",
+    email: "admin@daunair.corp",
     password: "Admin123!",
     user: {
       userId: "1",
-      username: "Super Admin",
-      email: "superadmin@daunair.test",
+      username: "Admin Daun Air",
+      email: "admin@daunair.corp",
       status: "ACTIVE",
-      roles: ["SUPER_ADMIN"],
+      roles: ["ADMIN"],
     },
   },
   {
-    email: "propertyadmin@daunair.test",
+    email: "superadmin@daunair.test",
     password: "Admin123!",
     user: {
       userId: "2",
-      username: "Property Admin",
-      email: "propertyadmin@daunair.test",
+      username: "Admin Operasional",
+      email: "superadmin@daunair.test",
       status: "ACTIVE",
-      roles: ["PROPERTY_ADMIN"],
+      roles: ["ADMIN"],
     },
   },
   {
@@ -38,7 +38,9 @@ export const demoAccounts: DemoAccount[] = [
       username: "Operational Staff",
       email: "staff@daunair.test",
       status: "ACTIVE",
-      roles: ["STAFF_OPERATIONAL"],
+      roles: ["STAFF"],
+      assignedPropertyId: "1",
+      assignedPropertyName: "Daun Air Residence — Bandung",
     },
   },
 ];

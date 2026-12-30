@@ -15,6 +15,7 @@ export interface FacilityTypeMaster {
 }
 
 export interface UpdateFacilityPayload {
+  buildingId?: string | null;
   unitId?: string | null;
   facilityTypeCode?: string;
   name?: string;
@@ -48,6 +49,8 @@ let MOCK_FACILITIES: FacilityItem[] = [
   {
     id: "fac-1",
     propertyId: "1",
+    buildingId: null,
+    buildingName: null,
     unitId: null,
     unitCode: null,
     facilityTypeCode: "COMMON_AREA",
@@ -58,6 +61,8 @@ let MOCK_FACILITIES: FacilityItem[] = [
   {
     id: "fac-2",
     propertyId: "1",
+    buildingId: null,
+    buildingName: null,
     unitId: "u-102",
     unitCode: "A-102",
     facilityTypeCode: "HVAC",
@@ -67,6 +72,8 @@ let MOCK_FACILITIES: FacilityItem[] = [
   {
     id: "fac-3",
     propertyId: "1",
+    buildingId: null,
+    buildingName: null,
     unitId: "u-104",
     unitCode: "B-104",
     facilityTypeCode: "HVAC",
@@ -75,6 +82,7 @@ let MOCK_FACILITIES: FacilityItem[] = [
     description: "Sedang pengecekan freon",
   },
 ];
+let MOCK_DELETED_FACILITIES: FacilityItem[] = [];
 
 const isMock = () => import.meta.env.VITE_USE_MOCK === "true";
 
@@ -146,8 +154,23 @@ export async function fetchFacilitiesByProperty(
   return unwrapApiList<FacilityItem>(unwrapApiData(res));
 }
 
+export async function fetchDeletedFacilitiesByProperty(
+  propertyId: string
+): Promise<FacilityItem[]> {
+  if (isMock()) {
+    await new Promise((r) => setTimeout(r, 150));
+    return MOCK_DELETED_FACILITIES.filter((f) => f.propertyId === propertyId);
+  }
+  const res = await apiClient.get<ApiSuccess<unknown>>(
+    `/properties/${propertyId}/facilities`,
+    { params: { deleted: true } }
+  );
+  return unwrapApiList<FacilityItem>(unwrapApiData(res));
+}
+
 export async function createFacility(payload: {
   propertyId: string;
+  buildingId?: string | null;
   unitId: string | null;
   facilityTypeCode: string;
   name: string;
@@ -170,6 +193,7 @@ export async function createFacility(payload: {
     const created: FacilityItem = {
       id: `fac-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       propertyId: payload.propertyId,
+      buildingId: payload.buildingId ?? null,
       unitId: payload.unitId,
       unitCode,
       facilityTypeCode: payload.facilityTypeCode,
@@ -216,17 +240,20 @@ export async function updateFacility(
     MOCK_FACILITIES = MOCK_FACILITIES.map((f) =>
       f.id === facilityId
         ? {
-            ...f,
-            ...payload,
-            unitId: payload.unitId !== undefined ? payload.unitId : f.unitId,
-            unitCode,
-          }
+          ...f,
+          ...payload,
+          buildingId:
+            payload.buildingId !== undefined
+              ? payload.buildingId
+              : f.buildingId,
+          unitId: payload.unitId !== undefined ? payload.unitId : f.unitId,
+          unitCode,
+        }
         : f
     );
     return;
   }
 
-  // <-- UBAH YANG INI JADI .put
   await apiClient.put<ApiSuccess<unknown>>(
     `/facilities/${facilityId}`,
     payload
@@ -243,16 +270,48 @@ export async function updateFacilityCondition(
     );
     return;
   }
-  // <-- YANG INI TETAP .patch
   await apiClient.patch<ApiSuccess<unknown>>(`/facilities/${facilityId}`, {
     condition,
   });
 }
+
 export async function deleteFacility(facilityId: string): Promise<void> {
   if (isMock()) {
     await new Promise((r) => setTimeout(r, 150));
+    const target = MOCK_FACILITIES.find((f) => f.id === facilityId);
+    if (target) {
+      MOCK_DELETED_FACILITIES = [target, ...MOCK_DELETED_FACILITIES];
+    }
     MOCK_FACILITIES = MOCK_FACILITIES.filter((f) => f.id !== facilityId);
     return;
   }
   await apiClient.delete(`/facilities/${facilityId}`);
+}
+
+export async function restoreFacility(facilityId: string): Promise<void> {
+  if (isMock()) {
+    await new Promise((r) => setTimeout(r, 150));
+    const target = MOCK_DELETED_FACILITIES.find((f) => f.id === facilityId);
+    if (target) {
+      MOCK_FACILITIES = [target, ...MOCK_FACILITIES];
+    }
+    MOCK_DELETED_FACILITIES = MOCK_DELETED_FACILITIES.filter(
+      (f) => f.id !== facilityId
+    );
+    return;
+  }
+  await apiClient.patch(`/facilities/${facilityId}/restore`);
+}
+
+export async function permanentDeleteFacility(
+  facilityId: string
+): Promise<void> {
+  if (isMock()) {
+    await new Promise((r) => setTimeout(r, 150));
+    MOCK_DELETED_FACILITIES = MOCK_DELETED_FACILITIES.filter(
+      (f) => f.id !== facilityId
+    );
+    return;
+  }
+  await apiClient.delete(`/facilities/${facilityId}/permanent`);
 }

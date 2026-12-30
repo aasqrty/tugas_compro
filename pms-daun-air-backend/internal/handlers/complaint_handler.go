@@ -2,12 +2,18 @@ package handlers
 
 import (
 	"fmt"
+	"io"
 	"log"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
+	"pms-daun-air-backend/internal/middleware"
 	"pms-daun-air-backend/internal/models"
+	"pms-daun-air-backend/internal/storage"
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/jmoiron/sqlx"
@@ -34,6 +40,7 @@ type ComplaintRow struct {
 	Description         string   `db:"Description" json:"description"`
 	Severity            string   `db:"Severity" json:"severity"`
 	Status              string   `db:"Status" json:"status"`
+	ImageURL            *string  `db:"ImageUrl" json:"imageUrl,omitempty"`
 	InvestigationNotes  *string  `db:"InvestigationNotes" json:"investigationNotes,omitempty"`
 	ResolutionSummary   *string  `db:"ResolutionSummary" json:"resolutionSummary,omitempty"`
 	ResolvedDate        *string  `db:"ResolvedDate" json:"resolvedDate,omitempty"`
@@ -58,6 +65,39 @@ type ComplaintRequest struct {
 	Status              string    `json:"status"`
 	InvestigationNotes  *string   `json:"investigationNotes"`
 	ResolutionSummary   *string   `json:"resolutionSummary"`
+	ImageURL            *string   `json:"imageUrl"`
+}
+
+type groupCountRow struct {
+	Key   string `db:"GroupKey" json:"key"`
+	Label string `db:"GroupLabel" json:"label"`
+	Total int    `db:"Total" json:"total"`
+}
+
+func complaintImageContentType(ext string) (string, bool) {
+	switch strings.ToLower(ext) {
+	case ".jpg", ".jpeg":
+		return "image/jpeg", true
+	case ".png":
+		return "image/png", true
+	case ".webp":
+		return "image/webp", true
+	default:
+		return "", false
+	}
+}
+
+func isValidComplaintImageBytes(data []byte) (string, bool) {
+	if len(data) == 0 {
+		return "", false
+	}
+	detected := http.DetectContentType(data)
+	switch detected {
+	case "image/jpeg", "image/png", "image/webp":
+		return detected, true
+	default:
+		return detected, false
+	}
 }
 
 func hydrateComplaintRow(item *ComplaintRow) {
@@ -74,11 +114,28 @@ func (h *ComplaintHandler) List(c fiber.Ctx) error {
 	tenantID, _ := c.Locals("tenantId").(int64)
 	page, _ := strconv.Atoi(c.Query("page", "1"))
 	limit, _ := strconv.Atoi(c.Query("limit", "20"))
-	status := strings.TrimSpace(c.Query("status", ""))
+	status := strings.TrimSpace(strings.ToUpper(c.Query("status", "")))
+	severity := strings.TrimSpace(strings.ToUpper(c.Query("severity", "")))
 	search := strings.TrimSpace(c.Query("search", ""))
 
+	var categoryID int64
+	if cat := c.Query("categoryId"); cat != "" {
+		categoryID, _ = strconv.ParseInt(cat, 10, 64)
+	}
+
 	var propertyID int64
-	if p := c.Params("id"); p != "" {
+	if middleware.IsStaff(c) {
+		assignedID, ok := middleware.GetAssignedPropertyID(c)
+		if !ok {
+			return models.SendError(c, fiber.StatusForbidden, "UNASSIGNED_PROPERTY", "Akun staff belum ditugaskan ke properti mana pun")
+		}
+		if p := c.Params("id"); p != "" {
+			if paramID, err := strconv.ParseInt(p, 10, 64); err != nil || paramID != assignedID {
+				return models.SendError(c, fiber.StatusForbidden, "FORBIDDEN_PROPERTY", "Anda tidak memiliki akses ke keluhan properti lain")
+			}
+		}
+		propertyID = assignedID
+	} else if p := c.Params("id"); p != "" {
 		propertyID, _ = strconv.ParseInt(p, 10, 64)
 	} else if q := c.Query("propertyId"); q != "" {
 		propertyID, _ = strconv.ParseInt(q, 10, 64)
@@ -91,18 +148,22 @@ func (h *ComplaintHandler) List(c fiber.Ctx) error {
 		limit = 20
 	}
 	offset := (page - 1) * limit
-	searchPattern := "%" + search + "%"
+	searchPattern := "%" + escapeSQLLike(search) + "%"
 
 	var total int
 	_ = h.DB.Get(&total, `
 		SELECT COUNT(1)
 		FROM dbo.Complaint cp
+		INNER JOIN dbo.Property p ON cp.PropertyId = p.PropertyId
 		INNER JOIN dbo.Customer cust ON cp.ReporterCustomerId = cust.CustomerId
 		WHERE cp.TenantId = @p1
+		  AND p.IsDeleted = 0
 		  AND (@p2 = 0 OR cp.PropertyId = @p2)
 		  AND (@p3 = '' OR cp.Status = @p3)
-		  AND (@p4 = '' OR cp.ComplaintNumber LIKE @p5 OR cp.Subject LIKE @p5 OR cust.FullName LIKE @p5)
-	`, tenantID, propertyID, status, search, searchPattern)
+		  AND (@p4 = '' OR cp.Severity = @p4)
+		  AND (@p5 = 0 OR cp.ComplaintCategoryId = @p5)
+		  AND (@p6 = '' OR cp.ComplaintNumber LIKE @p7 OR cp.Subject LIKE @p7 OR cust.FullName LIKE @p7)
+	`, tenantID, propertyID, status, severity, categoryID, search, searchPattern)
 
 	var items []ComplaintRow
 	err := h.DB.Select(&items, `
@@ -111,7 +172,7 @@ func (h *ComplaintHandler) List(c fiber.Ctx) error {
 		       cp.ReporterCustomerId, cust.FullName AS CustomerName,
 		       COALESCE(unitInfo.UnitCode, '-') AS UnitCode,
 		       cp.ComplaintNumber, cp.Subject, cp.Description, cp.Severity, cp.Status,
-		       cp.InvestigationNotes, cp.ResolutionSummary,
+		       cp.ImageUrl, cp.InvestigationNotes, cp.ResolutionSummary,
 		       CASE WHEN cp.ResolvedDate IS NOT NULL THEN CONVERT(VARCHAR(10), cp.ResolvedDate, 23) END AS ResolvedDate,
 		       CONVERT(VARCHAR(19), cp.CreatedDate, 120) AS CreatedDate
 		FROM dbo.Complaint cp
@@ -127,12 +188,17 @@ func (h *ComplaintHandler) List(c fiber.Ctx) error {
 			ORDER BY CASE WHEN rc.Status = 'ACTIVE' THEN 0 ELSE 1 END, rc.ContractId DESC
 		) unitInfo
 		WHERE cp.TenantId = @p1
+		  AND p.IsDeleted = 0
 		  AND (@p2 = 0 OR cp.PropertyId = @p2)
 		  AND (@p3 = '' OR cp.Status = @p3)
-		  AND (@p4 = '' OR cp.ComplaintNumber LIKE @p5 OR cp.Subject LIKE @p5 OR cust.FullName LIKE @p5)
-		ORDER BY cp.ComplaintId DESC
-		OFFSET @p6 ROWS FETCH NEXT @p7 ROWS ONLY
-	`, tenantID, propertyID, status, search, searchPattern, offset, limit)
+		  AND (@p4 = '' OR cp.Severity = @p4)
+		  AND (@p5 = 0 OR cp.ComplaintCategoryId = @p5)
+		  AND (@p6 = '' OR cp.ComplaintNumber LIKE @p7 OR cp.Subject LIKE @p7 OR cust.FullName LIKE @p7)
+		ORDER BY
+		  CASE cp.Severity WHEN 'CRITICAL' THEN 1 WHEN 'HIGH' THEN 2 WHEN 'MEDIUM' THEN 3 ELSE 4 END,
+		  cp.ComplaintId DESC
+		OFFSET @p8 ROWS FETCH NEXT @p9 ROWS ONLY
+	`, tenantID, propertyID, status, severity, categoryID, search, searchPattern, offset, limit)
 	if err != nil {
 		log.Println("SQL ERROR Complaint.List:", err)
 		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal memuat daftar keluhan")
@@ -140,8 +206,12 @@ func (h *ComplaintHandler) List(c fiber.Ctx) error {
 	if items == nil {
 		items = []ComplaintRow{}
 	}
+	isStaff := middleware.IsStaff(c)
 	for i := range items {
 		hydrateComplaintRow(&items[i])
+		if isStaff {
+			items[i].InvestigationNotes = nil
+		}
 	}
 
 	return models.SendSuccess(c, fiber.StatusOK, "Daftar keluhan berhasil dimuat", items, &models.PaginationMeta{
@@ -151,11 +221,145 @@ func (h *ComplaintHandler) List(c fiber.Ctx) error {
 	})
 }
 
+// MasterList mengumpulkan seluruh keluhan dari semua properti aktif beserta ringkasannya (Khusus ADMIN).
+func (h *ComplaintHandler) MasterList(c fiber.Ctx) error {
+	tenantID, _ := c.Locals("tenantId").(int64)
+	status := strings.TrimSpace(strings.ToUpper(c.Query("status", "")))
+	severity := strings.TrimSpace(strings.ToUpper(c.Query("severity", "")))
+	search := strings.TrimSpace(c.Query("search", ""))
+
+	var propertyID, categoryID int64
+	if q := c.Query("propertyId"); q != "" {
+		propertyID, _ = strconv.ParseInt(q, 10, 64)
+	}
+	if cat := c.Query("categoryId"); cat != "" {
+		categoryID, _ = strconv.ParseInt(cat, 10, 64)
+	}
+	searchPattern := "%" + escapeSQLLike(search) + "%"
+
+	var items []ComplaintRow
+	err := h.DB.Select(&items, `
+		SELECT cp.ComplaintId, cp.TenantId, cp.PropertyId, p.PropertyName,
+		       cp.ComplaintCategoryId, cc.CategoryName,
+		       cp.ReporterCustomerId, cust.FullName AS CustomerName,
+		       COALESCE(unitInfo.UnitCode, '-') AS UnitCode,
+		       cp.ComplaintNumber, cp.Subject, cp.Description, cp.Severity, cp.Status,
+		       cp.ImageUrl, cp.InvestigationNotes, cp.ResolutionSummary,
+		       CASE WHEN cp.ResolvedDate IS NOT NULL THEN CONVERT(VARCHAR(10), cp.ResolvedDate, 23) END AS ResolvedDate,
+		       CONVERT(VARCHAR(19), cp.CreatedDate, 120) AS CreatedDate
+		FROM dbo.Complaint cp
+		INNER JOIN dbo.Property p ON cp.PropertyId = p.PropertyId
+		INNER JOIN dbo.ComplaintCategory cc ON cp.ComplaintCategoryId = cc.ComplaintCategoryId
+		INNER JOIN dbo.Customer cust ON cp.ReporterCustomerId = cust.CustomerId
+		OUTER APPLY (
+			SELECT TOP 1 u.UnitCode
+			FROM dbo.ContractCustomer ctc
+			INNER JOIN dbo.RentalContract rc ON ctc.ContractId = rc.ContractId
+			INNER JOIN dbo.Unit u ON rc.UnitId = u.UnitId
+			WHERE ctc.CustomerId = cp.ReporterCustomerId AND rc.TenantId = cp.TenantId
+			ORDER BY CASE WHEN rc.Status = 'ACTIVE' THEN 0 ELSE 1 END, rc.ContractId DESC
+		) unitInfo
+		WHERE cp.TenantId = @p1
+		  AND p.IsDeleted = 0
+		  AND (@p2 = 0 OR cp.PropertyId = @p2)
+		  AND (@p3 = '' OR cp.Status = @p3)
+		  AND (@p4 = '' OR cp.Severity = @p4)
+		  AND (@p5 = 0 OR cp.ComplaintCategoryId = @p5)
+		  AND (@p6 = '' OR cp.ComplaintNumber LIKE @p7 OR cp.Subject LIKE @p7 OR cust.FullName LIKE @p7 OR p.PropertyName LIKE @p7)
+		ORDER BY
+		  CASE WHEN cp.Status IN ('OPEN', 'IN_PROGRESS') THEN 0 ELSE 1 END,
+		  CASE cp.Severity WHEN 'CRITICAL' THEN 1 WHEN 'HIGH' THEN 2 WHEN 'MEDIUM' THEN 3 ELSE 4 END,
+		  cp.ComplaintId DESC
+	`, tenantID, propertyID, status, severity, categoryID, search, searchPattern)
+	if err != nil {
+		log.Println("SQL ERROR Complaint.MasterList:", err)
+		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal memuat Master Complaint")
+	}
+	if items == nil {
+		items = []ComplaintRow{}
+	}
+	for i := range items {
+		hydrateComplaintRow(&items[i])
+	}
+
+	var byStatus, bySeverity, byProperty, byCategory []groupCountRow
+	_ = h.DB.Select(&byStatus, `
+		SELECT cp.Status AS GroupKey, cp.Status AS GroupLabel, COUNT(1) AS Total
+		FROM dbo.Complaint cp
+		INNER JOIN dbo.Property p ON cp.PropertyId = p.PropertyId
+		WHERE cp.TenantId = @p1 AND p.IsDeleted = 0
+		GROUP BY cp.Status
+	`, tenantID)
+	_ = h.DB.Select(&bySeverity, `
+		SELECT cp.Severity AS GroupKey, cp.Severity AS GroupLabel, COUNT(1) AS Total
+		FROM dbo.Complaint cp
+		INNER JOIN dbo.Property p ON cp.PropertyId = p.PropertyId
+		WHERE cp.TenantId = @p1 AND p.IsDeleted = 0
+		GROUP BY cp.Severity
+	`, tenantID)
+	_ = h.DB.Select(&byProperty, `
+		SELECT CAST(p.PropertyId AS VARCHAR(20)) AS GroupKey, p.PropertyName AS GroupLabel, COUNT(cp.ComplaintId) AS Total
+		FROM dbo.Property p
+		LEFT JOIN dbo.Complaint cp ON cp.PropertyId = p.PropertyId AND cp.TenantId = p.TenantId
+		WHERE p.TenantId = @p1 AND p.IsDeleted = 0
+		GROUP BY p.PropertyId, p.PropertyName
+		ORDER BY Total DESC, p.PropertyName ASC
+	`, tenantID)
+	_ = h.DB.Select(&byCategory, `
+		SELECT CAST(cc.ComplaintCategoryId AS VARCHAR(20)) AS GroupKey, cc.CategoryName AS GroupLabel, COUNT(1) AS Total
+		FROM dbo.Complaint cp
+		INNER JOIN dbo.Property p ON cp.PropertyId = p.PropertyId
+		INNER JOIN dbo.ComplaintCategory cc ON cp.ComplaintCategoryId = cc.ComplaintCategoryId
+		WHERE cp.TenantId = @p1 AND p.IsDeleted = 0
+		GROUP BY cc.ComplaintCategoryId, cc.CategoryName
+		ORDER BY Total DESC
+	`, tenantID)
+
+	totalAll := 0
+	openCount := 0
+	inProgressCount := 0
+	resolvedCount := 0
+	for _, s := range byStatus {
+		totalAll += s.Total
+		switch strings.ToUpper(s.Key) {
+		case "OPEN":
+			openCount = s.Total
+		case "IN_PROGRESS":
+			inProgressCount = s.Total
+		case "RESOLVED", "CLOSED":
+			resolvedCount += s.Total
+		}
+	}
+
+	return models.SendSuccess(c, fiber.StatusOK, "Master Complaint berhasil dimuat", fiber.Map{
+		"items": items,
+		"summary": fiber.Map{
+			"total":      totalAll,
+			"open":       openCount,
+			"inProgress": inProgressCount,
+			"resolved":   resolvedCount,
+			"byStatus":   byStatus,
+			"bySeverity": bySeverity,
+			"byProperty": byProperty,
+			"byCategory": byCategory,
+		},
+	}, nil)
+}
+
 func (h *ComplaintHandler) GetByID(c fiber.Ctx) error {
 	tenantID, _ := c.Locals("tenantId").(int64)
 	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
 	if err != nil {
 		return models.SendError(c, fiber.StatusBadRequest, "INVALID_ID", "ID keluhan tidak valid")
+	}
+
+	var staffPropID int64
+	if middleware.IsStaff(c) {
+		assignedID, ok := middleware.GetAssignedPropertyID(c)
+		if !ok {
+			return models.SendError(c, fiber.StatusForbidden, "UNASSIGNED_PROPERTY", "Akun staff belum ditugaskan ke properti mana pun")
+		}
+		staffPropID = assignedID
 	}
 
 	var item ComplaintRow
@@ -165,7 +369,7 @@ func (h *ComplaintHandler) GetByID(c fiber.Ctx) error {
 		       cp.ReporterCustomerId, cust.FullName AS CustomerName,
 		       COALESCE(unitInfo.UnitCode, '-') AS UnitCode,
 		       cp.ComplaintNumber, cp.Subject, cp.Description, cp.Severity, cp.Status,
-		       cp.InvestigationNotes, cp.ResolutionSummary,
+		       cp.ImageUrl, cp.InvestigationNotes, cp.ResolutionSummary,
 		       CASE WHEN cp.ResolvedDate IS NOT NULL THEN CONVERT(VARCHAR(10), cp.ResolvedDate, 23) END AS ResolvedDate,
 		       CONVERT(VARCHAR(19), cp.CreatedDate, 120) AS CreatedDate
 		FROM dbo.Complaint cp
@@ -181,11 +385,16 @@ func (h *ComplaintHandler) GetByID(c fiber.Ctx) error {
 			ORDER BY CASE WHEN rc.Status = 'ACTIVE' THEN 0 ELSE 1 END, rc.ContractId DESC
 		) unitInfo
 		WHERE cp.ComplaintId = @p1 AND cp.TenantId = @p2
-	`, id, tenantID)
+		  AND p.IsDeleted = 0
+		  AND (@p3 = 0 OR cp.PropertyId = @p3)
+	`, id, tenantID, staffPropID)
 	if err != nil {
 		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Keluhan tidak ditemukan")
 	}
 	hydrateComplaintRow(&item)
+	if middleware.IsStaff(c) {
+		item.InvestigationNotes = nil
+	}
 
 	return models.SendSuccess(c, fiber.StatusOK, "Detail keluhan berhasil dimuat", item, nil)
 }
@@ -200,14 +409,22 @@ func (h *ComplaintHandler) Create(c fiber.Ctx) error {
 	}
 
 	propertyID := int64(req.PropertyID)
-	if p := c.Params("id"); p != "" {
-		propertyID, _ = strconv.ParseInt(p, 10, 64)
-	}
-	if propertyID == 0 {
-		_ = h.DB.Get(&propertyID, `SELECT TOP 1 PropertyId FROM dbo.Property WHERE TenantId = @p1 AND IsDeleted = 0 ORDER BY PropertyId ASC`, tenantID)
+	if middleware.IsStaff(c) {
+		assignedID, ok := middleware.GetAssignedPropertyID(c)
+		if !ok {
+			return models.SendError(c, fiber.StatusForbidden, "UNASSIGNED_PROPERTY", "Akun staff belum ditugaskan ke properti mana pun")
+		}
+		propertyID = assignedID
+	} else {
+		if p := c.Params("id"); p != "" {
+			propertyID, _ = strconv.ParseInt(p, 10, 64)
+		}
+		if propertyID == 0 {
+			_ = h.DB.Get(&propertyID, `SELECT TOP 1 PropertyId FROM dbo.Property WHERE TenantId = @p1 AND IsDeleted = 0 ORDER BY PropertyId ASC`, tenantID)
+		}
 	}
 
-	// 1. Resolusi CategoryId dari ID atau CategoryName
+	// 1. Resolusi CategoryId
 	categoryName := strings.TrimSpace(req.CategoryName)
 	categoryID := int64(req.ComplaintCategoryID)
 	if categoryID == 0 {
@@ -228,7 +445,7 @@ func (h *ComplaintHandler) Create(c fiber.Ctx) error {
 		_ = h.DB.Get(&categoryName, `SELECT CategoryName FROM dbo.ComplaintCategory WHERE ComplaintCategoryId = @p1`, categoryID)
 	}
 
-	// 2. Resolusi CustomerId dari ID, ReporterName, UnitCode, atau fallback Customer pertama
+	// 2. Resolusi CustomerId
 	reporterName := strings.TrimSpace(req.ReporterName)
 	unitCode := strings.TrimSpace(req.UnitCode)
 	customerID := int64(req.ReporterCustomerID)
@@ -298,6 +515,14 @@ func (h *ComplaintHandler) Create(c fiber.Ctx) error {
 		return models.SendError(c, fiber.StatusUnprocessableEntity, "VALIDATION_ERROR", "Deskripsi keluhan wajib diisi (dan pastikan minimal 1 data Customer sudah terdaftar)")
 	}
 
+	var imageURL *string
+	if req.ImageURL != nil {
+		trimmed := strings.TrimSpace(*req.ImageURL)
+		if storage.IsAllowedComplaintImageURL(trimmed) {
+			imageURL = &trimmed
+		}
+	}
+
 	var count int
 	_ = h.DB.Get(&count, `SELECT COUNT(1) FROM dbo.Complaint WHERE TenantId = @p1`, tenantID)
 	compNumber := fmt.Sprintf("CMP-%s-%04d", time.Now().Format("200601"), count+1)
@@ -306,18 +531,18 @@ func (h *ComplaintHandler) Create(c fiber.Ctx) error {
 	err := h.DB.Get(&newID, `
 		INSERT INTO dbo.Complaint (
 			TenantId, PropertyId, ComplaintCategoryId, ReporterCustomerId,
-			ComplaintNumber, Subject, Description, Severity, Status, CreatedBy
+			ComplaintNumber, Subject, Description, Severity, Status, ImageUrl, CreatedBy
 		)
 		OUTPUT INSERTED.ComplaintId
-		VALUES (@p1, @p2, @p3, @p4, @p5, @p6, @p7, @p8, @p9, @p10)
-	`, tenantID, propertyID, categoryID, customerID, compNumber, subject, description, severity, status, userID)
+		VALUES (@p1, @p2, @p3, @p4, @p5, @p6, @p7, @p8, @p9, @p10, @p11)
+	`, tenantID, propertyID, categoryID, customerID, compNumber, subject, description, severity, status, imageURL, userID)
 	if err != nil {
 		log.Println("SQL ERROR Complaint.Create:", err)
 		return models.SendError(c, fiber.StatusConflict, "CONFLICT", "Gagal menyimpan keluhan (pastikan properti, kategori, dan pelanggan valid)")
 	}
 
 	today := time.Now().Format("2006-01-02")
-	return models.SendSuccess(c, fiber.StatusCreated, "Keluhan berhasil dicatat", fiber.Map{
+	respData := fiber.Map{
 		"id":                  strconv.FormatInt(newID, 10),
 		"propertyId":          strconv.FormatInt(propertyID, 10),
 		"complaintCategoryId": strconv.FormatInt(categoryID, 10),
@@ -332,7 +557,167 @@ func (h *ComplaintHandler) Create(c fiber.Ctx) error {
 		"severity":            severity,
 		"status":              status,
 		"createdAt":           today,
+	}
+	if imageURL != nil {
+		respData["imageUrl"] = *imageURL
+	}
+	return models.SendSuccess(c, fiber.StatusCreated, "Keluhan berhasil dicatat", respData, nil)
+}
+
+func (h *ComplaintHandler) UploadImage(c fiber.Ctx) error {
+	tenantID, _ := c.Locals("tenantId").(int64)
+	userID, _ := c.Locals("userId").(int64)
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil {
+		return models.SendError(c, fiber.StatusBadRequest, "INVALID_ID", "ID keluhan tidak valid")
+	}
+
+	var staffPropID int64
+	if middleware.IsStaff(c) {
+		assignedID, ok := middleware.GetAssignedPropertyID(c)
+		if !ok {
+			return models.SendError(c, fiber.StatusForbidden, "UNASSIGNED_PROPERTY", "Akun staff belum ditugaskan ke properti mana pun")
+		}
+		staffPropID = assignedID
+	}
+
+	var exists int
+	if err := h.DB.Get(&exists, `
+		SELECT COUNT(1) FROM dbo.Complaint
+		WHERE ComplaintId = @p1 AND TenantId = @p2 AND (@p3 = 0 OR PropertyId = @p3)
+	`, id, tenantID, staffPropID); err != nil || exists == 0 {
+		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Keluhan tidak ditemukan")
+	}
+
+	fileHeader, err := c.FormFile("image")
+	if err != nil {
+		fileHeader, err = c.FormFile("file")
+	}
+	if err != nil || fileHeader == nil {
+		return models.SendError(c, fiber.StatusBadRequest, "MISSING_FILE", "File gambar wajib diunggah (field: image)")
+	}
+
+	if fileHeader.Size > 5*1024*1024 {
+		return models.SendError(c, fiber.StatusUnprocessableEntity, "FILE_TOO_LARGE", "Ukuran gambar maksimal 5 MB")
+	}
+
+	ext := strings.ToLower(filepath.Ext(fileHeader.Filename))
+	contentType, ok := complaintImageContentType(ext)
+	if !ok {
+		return models.SendError(c, fiber.StatusUnprocessableEntity, "INVALID_FILE_TYPE", "Format gambar harus JPG, PNG, atau WEBP")
+	}
+
+	srcFile, err := fileHeader.Open()
+	if err != nil {
+		log.Println("FS ERROR UploadImage Open:", err)
+		return models.SendError(c, fiber.StatusInternalServerError, "UPLOAD_ERROR", "Gagal membaca file gambar")
+	}
+	defer srcFile.Close()
+
+	data, err := io.ReadAll(io.LimitReader(srcFile, 5*1024*1024+1))
+	if err != nil {
+		log.Println("FS ERROR UploadImage ReadAll:", err)
+		return models.SendError(c, fiber.StatusInternalServerError, "UPLOAD_ERROR", "Gagal membaca konten file gambar")
+	}
+	if len(data) > 5*1024*1024 {
+		return models.SendError(c, fiber.StatusUnprocessableEntity, "FILE_TOO_LARGE", "Ukuran gambar maksimal 5 MB")
+	}
+	detectedType, validMagic := isValidComplaintImageBytes(data)
+	if !validMagic {
+		return models.SendError(c, fiber.StatusUnprocessableEntity, "INVALID_FILE_TYPE", "Isi file bukan gambar JPG, PNG, atau WEBP yang valid")
+	}
+	contentType = detectedType
+
+	filename := fmt.Sprintf("complaint_%d_%d%s", id, time.Now().UnixNano(), ext)
+	imageURL, err := storage.UploadComplaintImage(filename, contentType, data)
+	if err != nil {
+		log.Println("STORAGE ERROR UploadImage:", err)
+		return models.SendError(c, fiber.StatusInternalServerError, "UPLOAD_ERROR", "Gagal menyimpan file gambar")
+	}
+
+	if _, err := h.DB.Exec(`
+		UPDATE dbo.Complaint
+		SET ImageUrl = @p1, ModifiedDate = SYSDATETIME(), ModifiedBy = @p2
+		WHERE ComplaintId = @p3 AND TenantId = @p4
+	`, imageURL, userID, id, tenantID); err != nil {
+		log.Println("SQL ERROR Complaint.UploadImage:", err)
+		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal menyimpan URL gambar ke database")
+	}
+
+	return models.SendSuccess(c, fiber.StatusOK, "Gambar bukti keluhan berhasil diunggah", fiber.Map{
+		"id":       strconv.FormatInt(id, 10),
+		"imageUrl": imageURL,
 	}, nil)
+}
+
+func (h *ComplaintHandler) UploadDraftImage(c fiber.Ctx) error {
+	userID, _ := c.Locals("userId").(int64)
+
+	fileHeader, err := c.FormFile("image")
+	if err != nil {
+		fileHeader, err = c.FormFile("file")
+	}
+	if err != nil || fileHeader == nil {
+		return models.SendError(c, fiber.StatusBadRequest, "MISSING_FILE", "File gambar wajib diunggah (field: image)")
+	}
+
+	if fileHeader.Size > 5*1024*1024 {
+		return models.SendError(c, fiber.StatusUnprocessableEntity, "FILE_TOO_LARGE", "Ukuran gambar maksimal 5 MB")
+	}
+
+	ext := strings.ToLower(filepath.Ext(fileHeader.Filename))
+	contentType, ok := complaintImageContentType(ext)
+	if !ok {
+		return models.SendError(c, fiber.StatusUnprocessableEntity, "INVALID_FILE_TYPE", "Format gambar harus JPG, PNG, atau WEBP")
+	}
+
+	srcFile, err := fileHeader.Open()
+	if err != nil {
+		log.Println("FS ERROR UploadDraftImage Open:", err)
+		return models.SendError(c, fiber.StatusInternalServerError, "UPLOAD_ERROR", "Gagal membaca file gambar")
+	}
+	defer srcFile.Close()
+
+	data, err := io.ReadAll(io.LimitReader(srcFile, 5*1024*1024+1))
+	if err != nil {
+		log.Println("FS ERROR UploadDraftImage ReadAll:", err)
+		return models.SendError(c, fiber.StatusInternalServerError, "UPLOAD_ERROR", "Gagal membaca konten file gambar")
+	}
+	if len(data) > 5*1024*1024 {
+		return models.SendError(c, fiber.StatusUnprocessableEntity, "FILE_TOO_LARGE", "Ukuran gambar maksimal 5 MB")
+	}
+	detectedType, validMagic := isValidComplaintImageBytes(data)
+	if !validMagic {
+		return models.SendError(c, fiber.StatusUnprocessableEntity, "INVALID_FILE_TYPE", "Isi file bukan gambar JPG, PNG, atau WEBP yang valid")
+	}
+	contentType = detectedType
+
+	filename := fmt.Sprintf("complaint_req_%d_%d%s", userID, time.Now().UnixNano(), ext)
+	imageURL, err := storage.UploadComplaintImage(filename, contentType, data)
+	if err != nil {
+		log.Println("STORAGE ERROR UploadDraftImage:", err)
+		return models.SendError(c, fiber.StatusInternalServerError, "UPLOAD_ERROR", "Gagal menyimpan file gambar")
+	}
+
+	return models.SendSuccess(c, fiber.StatusOK, "Gambar bukti berhasil diunggah", fiber.Map{
+		"imageUrl": imageURL,
+	}, nil)
+}
+
+func (h *ComplaintHandler) ServeImage(c fiber.Ctx) error {
+	safeName := filepath.Base(c.Params("filename"))
+	if safeName == "" || safeName == "." || safeName == ".." {
+		return models.SendError(c, fiber.StatusBadRequest, "INVALID_FILENAME", "Nama file tidak valid")
+	}
+	if _, ok := complaintImageContentType(filepath.Ext(safeName)); !ok {
+		return models.SendError(c, fiber.StatusBadRequest, "INVALID_FILE_TYPE", "Format file tidak didukung")
+	}
+	fullPath := filepath.Join(".", "uploads", "complaints", safeName)
+	if _, err := os.Stat(fullPath); err != nil {
+		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Gambar tidak ditemukan")
+	}
+	c.Set("X-Content-Type-Options", "nosniff")
+	return c.SendFile(fullPath)
 }
 
 func (h *ComplaintHandler) Resolve(c fiber.Ctx) error {
@@ -341,6 +726,15 @@ func (h *ComplaintHandler) Resolve(c fiber.Ctx) error {
 	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
 	if err != nil {
 		return models.SendError(c, fiber.StatusBadRequest, "INVALID_ID", "ID keluhan tidak valid")
+	}
+
+	var staffPropID int64
+	if middleware.IsStaff(c) {
+		assignedID, ok := middleware.GetAssignedPropertyID(c)
+		if !ok {
+			return models.SendError(c, fiber.StatusForbidden, "UNASSIGNED_PROPERTY", "Akun staff belum ditugaskan ke properti mana pun")
+		}
+		staffPropID = assignedID
 	}
 
 	var req ComplaintRequest
@@ -365,7 +759,8 @@ func (h *ComplaintHandler) Resolve(c fiber.Ctx) error {
 		    ModifiedDate = SYSDATETIME(),
 		    ModifiedBy = @p3
 		WHERE ComplaintId = @p4 AND TenantId = @p5
-	`, req.InvestigationNotes, summary, userID, id, tenantID)
+		  AND (@p6 = 0 OR PropertyId = @p6)
+	`, req.InvestigationNotes, summary, userID, id, tenantID, staffPropID)
 	if err != nil {
 		log.Println("SQL ERROR Complaint.Resolve:", err)
 		return models.SendError(c, fiber.StatusConflict, "CONFLICT", "Gagal menyelesaikan keluhan")
@@ -392,6 +787,15 @@ func (h *ComplaintHandler) Update(c fiber.Ctx) error {
 		return models.SendError(c, fiber.StatusBadRequest, "INVALID_ID", "ID keluhan tidak valid")
 	}
 
+	var staffPropID int64
+	if middleware.IsStaff(c) {
+		assignedID, ok := middleware.GetAssignedPropertyID(c)
+		if !ok {
+			return models.SendError(c, fiber.StatusForbidden, "UNASSIGNED_PROPERTY", "Akun staff belum ditugaskan ke properti mana pun")
+		}
+		staffPropID = assignedID
+	}
+
 	var req ComplaintRequest
 	if err := c.Bind().Body(&req); err != nil {
 		return models.SendError(c, fiber.StatusBadRequest, "INVALID_PAYLOAD", "Format JSON tidak valid")
@@ -402,7 +806,6 @@ func (h *ComplaintHandler) Update(c fiber.Ctx) error {
 	subject := strings.TrimSpace(req.Subject)
 	description := strings.TrimSpace(req.Description)
 
-	// Sesuai CK_Complaint_ResolvedDate: ResolvedDate hanya boleh diisi jika Status = 'RESOLVED'
 	res, err := h.DB.Exec(`
 		UPDATE dbo.Complaint
 		SET Subject = COALESCE(NULLIF(@p1, ''), Subject),
@@ -418,7 +821,8 @@ func (h *ComplaintHandler) Update(c fiber.Ctx) error {
 		    ModifiedDate = SYSDATETIME(),
 		    ModifiedBy = @p7
 		WHERE ComplaintId = @p8 AND TenantId = @p9
-	`, subject, description, severity, status, req.InvestigationNotes, req.ResolutionSummary, userID, id, tenantID)
+		  AND (@p10 = 0 OR PropertyId = @p10)
+	`, subject, description, severity, status, req.InvestigationNotes, req.ResolutionSummary, userID, id, tenantID, staffPropID)
 	if err != nil {
 		log.Println("SQL ERROR Complaint.Update:", err)
 		return models.SendError(c, fiber.StatusConflict, "CONFLICT", "Gagal memperbarui keluhan")

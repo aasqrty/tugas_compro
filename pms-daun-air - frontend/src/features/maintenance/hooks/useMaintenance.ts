@@ -8,26 +8,32 @@ import {
 import type { MaintenanceStatus } from "../types/maintenance.types";
 
 export function useMaintenance() {
+  const isStaff = useAuthStore((state) => state.isStaff());
+  const assignedPropertyId = useAuthStore(
+    (state) => state.user?.assignedPropertyId
+  );
   const activePropertyId = useAuthStore(
     (state) => state.activePropertyId ?? "1"
   );
+  const targetPropertyId =
+    isStaff && assignedPropertyId
+      ? String(assignedPropertyId)
+      : activePropertyId;
+
   return useQuery({
-    queryKey: ["maintenance", activePropertyId],
-    queryFn: () => fetchMaintenanceByProperty(activePropertyId),
+    queryKey: ["maintenance", targetPropertyId],
+    queryFn: () => fetchMaintenanceByProperty(targetPropertyId),
   });
 }
 
 export function useMaintenanceMutations() {
   const queryClient = useQueryClient();
-  const activePropertyId = useAuthStore(
-    (state) => state.activePropertyId ?? "1"
-  );
   const invalidate = () => {
     queryClient.invalidateQueries({
-      queryKey: ["maintenance", activePropertyId],
+      queryKey: ["maintenance"],
     });
     queryClient.invalidateQueries({
-      queryKey: ["dashboard-summary", activePropertyId],
+      queryKey: ["dashboard-summary"],
     });
   };
 

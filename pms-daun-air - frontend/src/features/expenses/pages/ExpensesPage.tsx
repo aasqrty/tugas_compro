@@ -13,6 +13,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { DataTable, type ColumnDef } from "@/components/ui/DataTable";
+import { formatDateID } from "@/lib/date";
 import { formatRupiah } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth-store";
 import { useCreateExpense, useExpenses } from "../hooks/useExpenses";
@@ -98,7 +99,7 @@ export default function ExpensesPage() {
     {
       key: "date",
       header: "Tanggal",
-      render: (row) => row.expenseDate,
+      render: (row) => formatDateID(row.expenseDate),
     },
     {
       key: "category",

@@ -24,6 +24,7 @@ interface DataTableProps<T> {
   isLoading?: boolean;
   emptyMessage?: string;
   renderMobileCard?: (row: T) => React.ReactNode;
+  rowClassName?: (row: T) => string | undefined;
 }
 
 export function DataTable<T>({
@@ -33,6 +34,7 @@ export function DataTable<T>({
   isLoading = false,
   emptyMessage = "Belum ada data untuk ditampilkan.",
   renderMobileCard,
+  rowClassName,
 }: DataTableProps<T>) {
   if (isLoading) {
     return (
@@ -73,7 +75,7 @@ export function DataTable<T>({
           </TableHeader>
           <TableBody>
             {data.map((row) => (
-              <TableRow key={keyExtractor(row)}>
+              <TableRow key={keyExtractor(row)} className={rowClassName?.(row)}>
                 {columns.map((col) => (
                   <TableCell
                     key={col.key}
@@ -96,7 +98,10 @@ export function DataTable<T>({
           ) : (
             <div
               key={keyExtractor(row)}
-              className="space-y-2 rounded-xl border bg-card p-4 shadow-xs"
+              className={cn(
+                "space-y-2 rounded-xl border bg-card p-4 shadow-xs",
+                rowClassName?.(row)
+              )}
             >
               {columns.map((col) => (
                 <div

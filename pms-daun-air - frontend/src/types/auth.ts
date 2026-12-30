@@ -1,10 +1,6 @@
-
 import type { EntityId } from "./entities";
 
-export type RoleCode =
-  | "SUPER_ADMIN"
-  | "PROPERTY_ADMIN"
-  | "STAFF_OPERATIONAL";
+export type RoleCode = "ADMIN" | "STAFF";
 
 export interface Role {
   roleId: EntityId;
@@ -19,6 +15,8 @@ export interface AuthUser {
   email: string;
   status: string;
   roles: RoleCode[];
+  assignedPropertyId?: string | null;
+  assignedPropertyName?: string | null;
 }
 
 export interface AuthSession {

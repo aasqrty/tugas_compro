@@ -1,5 +1,6 @@
-import { useState } from "react";
-import { CheckCircle2, Plus } from "lucide-react";
+import { useMemo, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { CheckCircle2, Image as ImageIcon, Plus, Upload } from "lucide-react";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -13,20 +14,90 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { DataTable, type ColumnDef } from "@/components/ui/DataTable";
+import { formatDateID } from "@/lib/date";
 import { useAuthStore } from "@/stores/auth-store";
+import {
+  createStaffRequest,
+  type StaffRequestItem,
+} from "@/features/staff-requests/api/staff-request.api";
+import {
+  DeleteStaffRequestDialog,
+  StaffRequestStatusCell,
+} from "@/features/staff-requests/components/StaffRequestStatusCell";
+import {
+  parseStaffRequestPayload,
+  useStaffModuleRequests,
+} from "@/features/staff-requests/hooks/useStaffModuleRequests";
+import {
+  resolveComplaintImageUrl,
+  uploadComplaintImage,
+} from "../api/complaint.api";
 import { useComplaintMutations, useComplaints } from "../hooks/useComplaints";
 import type {
   ComplaintItem,
   ComplaintSeverity,
 } from "../types/complaint.types";
 
+type ComplaintTableRow = ComplaintItem & {
+  _requestMeta?: {
+    variant: "CREATE_PENDING" | "CREATE_REJECTED" | "TARGET_PENDING";
+    request: StaffRequestItem;
+  };
+};
+
+function normalizeSeverity(raw?: unknown): ComplaintSeverity {
+  const s = String(raw ?? "MEDIUM").toUpperCase();
+  if (s === "LOW" || s === "HIGH" || s === "CRITICAL") return s;
+  return "MEDIUM";
+}
+
+function buildSyntheticComplaintRow(
+  req: StaffRequestItem,
+  variant: "CREATE_PENDING" | "CREATE_REJECTED"
+): ComplaintTableRow {
+  const p = parseStaffRequestPayload<Record<string, unknown>>(req.payloadJson);
+  return {
+    id: `sr-${req.id}`,
+    ticketNumber:
+      variant === "CREATE_PENDING" ? "PENGAJUAN BARU" : "PENGAJUAN DITOLAK",
+    propertyId: req.propertyId,
+    propertyName: req.propertyName,
+    categoryName: String(p.categoryName ?? "Keluhan"),
+    reporterName: String(p.reporterName ?? req.requesterName),
+    unitCode: String(p.unitCode ?? "-"),
+    severity: normalizeSeverity(p.severity),
+    description: String(p.description ?? req.summary),
+    status: "OPEN",
+    createdAt: req.createdDate,
+    _requestMeta: { variant, request: req },
+  };
+}
+
 export default function ComplaintsPage() {
+  const queryClient = useQueryClient();
+  const user = useAuthStore((state) => state.user);
   const activePropertyId = useAuthStore(
     (state) => state.activePropertyId ?? "1"
   );
-  const canViewInvestigation = useAuthStore((state) =>
-    state.hasRole(["SUPER_ADMIN", "PROPERTY_ADMIN"])
-  );
+  const isAdmin = useAuthStore((state) => state.hasRole(["ADMIN"]));
+  const targetPropertyId =
+    !isAdmin && user?.assignedPropertyId
+      ? String(user.assignedPropertyId)
+      : activePropertyId;
+
+  const {
+    isStaff,
+    isRequestsLoading,
+    pendingCreateRequests,
+    rejectedCreateRequests,
+    pendingTargetRequests,
+    deletingRequest,
+    setDeletingRequest,
+    confirmDeleteRequest,
+    isDeletingRequest,
+    deleteError,
+    clearDeleteError,
+  } = useStaffModuleRequests("COMPLAINT");
 
   const { data: complaints = [], isLoading } = useComplaints();
   const { createMutation, resolveMutation } = useComplaintMutations();
@@ -37,6 +108,11 @@ export default function ComplaintsPage() {
   const [unitCode, setUnitCode] = useState("");
   const [severity, setSeverity] = useState<ComplaintSeverity>("MEDIUM");
   const [description, setDescription] = useState("");
+  const [imageFile, setImageFile] = useState<File | null>(null);
+  const [imagePreview, setImagePreview] = useState<string | null>(null);
+  const [uploadingImage, setUploadingImage] = useState(false);
+
+  const [previewModalUrl, setPreviewModalUrl] = useState<string | null>(null);
 
   const [resolvingTicket, setResolvingTicket] = useState<ComplaintItem | null>(
     null
@@ -44,6 +120,40 @@ export default function ComplaintsPage() {
   const [investigationNotes, setInvestigationNotes] = useState("");
   const [resolutionSummary, setResolutionSummary] = useState("");
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [requestNotice, setRequestNotice] = useState<string | null>(null);
+  const [isSubmittingRequest, setIsSubmittingRequest] = useState(false);
+
+  const displayComplaints = useMemo<ComplaintTableRow[]>(() => {
+    if (!isStaff) return complaints;
+
+    const pendingRows = pendingCreateRequests.map((req) =>
+      buildSyntheticComplaintRow(req, "CREATE_PENDING")
+    );
+    const rejectedRows = rejectedCreateRequests.map((req) =>
+      buildSyntheticComplaintRow(req, "CREATE_REJECTED")
+    );
+    const mappedExisting = complaints.map<ComplaintTableRow>((row) => {
+      const matched = pendingTargetRequests.find(
+        (r) => String(r.targetEntityId ?? "") === row.id
+      );
+      if (!matched) return row;
+      return {
+        ...row,
+        _requestMeta: {
+          variant: "TARGET_PENDING",
+          request: matched,
+        },
+      };
+    });
+
+    return [...pendingRows, ...rejectedRows, ...mappedExisting];
+  }, [
+    isStaff,
+    complaints,
+    pendingCreateRequests,
+    rejectedCreateRequests,
+    pendingTargetRequests,
+  ]);
 
   const resetCreateForm = () => {
     setCategoryName("AC & Pendingin");
@@ -51,6 +161,9 @@ export default function ComplaintsPage() {
     setUnitCode("");
     setSeverity("MEDIUM");
     setDescription("");
+    setImageFile(null);
+    if (imagePreview) URL.revokeObjectURL(imagePreview);
+    setImagePreview(null);
   };
 
   const handleOpenCreateChange = (nextOpen: boolean) => {
@@ -58,6 +171,28 @@ export default function ComplaintsPage() {
     if (!nextOpen) {
       resetCreateForm();
     }
+  };
+
+  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0] ?? null;
+    if (imagePreview) URL.revokeObjectURL(imagePreview);
+    if (!file) {
+      setImageFile(null);
+      setImagePreview(null);
+      return;
+    }
+    if (!/\.(jpe?g|png|webp)$/i.test(file.name)) {
+      setErrorBanner("Format gambar harus JPG, JPEG, PNG, atau WEBP.");
+      e.target.value = "";
+      return;
+    }
+    if (file.size > 5 * 1024 * 1024) {
+      setErrorBanner("Ukuran gambar maksimal 5 MB.");
+      e.target.value = "";
+      return;
+    }
+    setImageFile(file);
+    setImagePreview(URL.createObjectURL(file));
   };
 
   const handleResolveModalChange = (nextOpen: boolean) => {
@@ -68,57 +203,128 @@ export default function ComplaintsPage() {
     }
   };
 
+  const isSaving =
+    createMutation.isPending || uploadingImage || isSubmittingRequest;
+  const isResolving = resolveMutation.isPending || isSubmittingRequest;
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (createMutation.isPending) return;
+    if (isSaving) return;
     if (!reporterName.trim() || !unitCode.trim() || !description.trim()) return;
     try {
       setErrorBanner(null);
-      await createMutation.mutateAsync({
-        propertyId: activePropertyId,
+      clearDeleteError();
+      setRequestNotice(null);
+
+      if (!isAdmin) {
+        setIsSubmittingRequest(true);
+        await createStaffRequest({
+          propertyId: targetPropertyId,
+          entityType: "COMPLAINT",
+          actionType: "CREATE",
+          summary: `Keluhan Unit ${unitCode.trim()} - ${categoryName.trim()} (${reporterName.trim()})`,
+          payload: {
+            propertyId: targetPropertyId,
+            categoryName: categoryName.trim(),
+            reporterName: reporterName.trim(),
+            unitCode: unitCode.trim(),
+            severity,
+            description: description.trim(),
+          },
+        });
+        await queryClient.invalidateQueries({ queryKey: ["staff-requests"] });
+        setRequestNotice(
+          "Pengajuan keluhan berhasil dikirim ke Admin (PENDING)."
+        );
+        handleOpenCreateChange(false);
+        return;
+      }
+
+      const created = await createMutation.mutateAsync({
+        propertyId: targetPropertyId,
         categoryName: categoryName.trim(),
         reporterName: reporterName.trim(),
         unitCode: unitCode.trim(),
         severity,
         description: description.trim(),
       });
+
+      if (imageFile && created?.id) {
+        setUploadingImage(true);
+        await uploadComplaintImage(created.id, imageFile);
+        await queryClient.invalidateQueries({ queryKey: ["complaints"] });
+        await queryClient.invalidateQueries({
+          queryKey: ["master-complaints"],
+        });
+      }
+
       handleOpenCreateChange(false);
     } catch (err) {
       setErrorBanner(
         err instanceof Error ? err.message : "Gagal menyimpan keluhan."
       );
+    } finally {
+      setUploadingImage(false);
+      setIsSubmittingRequest(false);
     }
   };
 
   const handleResolve = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!resolvingTicket || resolveMutation.isPending) return;
+    if (!resolvingTicket || isResolving) return;
     if (!resolutionSummary.trim()) return;
     try {
       setErrorBanner(null);
+      clearDeleteError();
+      setRequestNotice(null);
+
+      if (!isAdmin) {
+        setIsSubmittingRequest(true);
+        await createStaffRequest({
+          propertyId: resolvingTicket.propertyId || targetPropertyId,
+          entityType: "COMPLAINT",
+          actionType: "RESOLVE",
+          targetEntityId: resolvingTicket.id,
+          summary: `Pengajuan penyelesaian keluhan ${resolvingTicket.ticketNumber}`,
+          payload: {
+            resolutionSummary: resolutionSummary.trim(),
+          },
+        });
+        await queryClient.invalidateQueries({ queryKey: ["staff-requests"] });
+        setRequestNotice(
+          "Pengajuan penyelesaian keluhan berhasil dikirim ke Admin (PENDING)."
+        );
+        handleResolveModalChange(false);
+        return;
+      }
+
       await resolveMutation.mutateAsync({
         id: resolvingTicket.id,
-        investigationNotes: canViewInvestigation
-          ? investigationNotes.trim()
-          : undefined,
+        investigationNotes: investigationNotes.trim(),
         resolutionSummary: resolutionSummary.trim(),
       });
+      await queryClient.invalidateQueries({ queryKey: ["master-complaints"] });
       handleResolveModalChange(false);
     } catch (err) {
       setErrorBanner(
         err instanceof Error ? err.message : "Gagal menyelesaikan keluhan."
       );
+    } finally {
+      setIsSubmittingRequest(false);
     }
   };
 
-  const columns: ColumnDef<ComplaintItem>[] = [
+  const columns: ColumnDef<ComplaintTableRow>[] = [
     {
       key: "ticket",
-      header: "Tiket & Kategori",
+      header: "Tiket & Tanggal",
       render: (row) => (
         <div>
           <p className="font-semibold">{row.ticketNumber}</p>
           <p className="text-xs text-muted-foreground">{row.categoryName}</p>
+          <p className="text-[11px] text-muted-foreground">
+            {formatDateID(row.createdAt)}
+          </p>
         </div>
       ),
     },
@@ -133,7 +339,7 @@ export default function ComplaintsPage() {
           <p className="max-w-xs truncate text-xs text-muted-foreground">
             {row.description}
           </p>
-          {canViewInvestigation && row.investigationNotes && (
+          {isAdmin && row.investigationNotes && (
             <p className="mt-1 text-[11px] text-amber-700">
               Investigasi: {row.investigationNotes}
             </p>
@@ -142,8 +348,36 @@ export default function ComplaintsPage() {
       ),
     },
     {
+      key: "evidence",
+      header: "Bukti Foto",
+      render: (row) => {
+        const imgSrc = resolveComplaintImageUrl(row.imageUrl);
+        if (!imgSrc) {
+          return (
+            <span className="inline-flex items-center gap-1 text-xs text-muted-foreground">
+              <ImageIcon className="h-3.5 w-3.5" />-
+            </span>
+          );
+        }
+        return (
+          <button
+            type="button"
+            onClick={() => setPreviewModalUrl(imgSrc)}
+            className="group relative overflow-hidden rounded-md border border-[#E2E8F0]"
+            title="Klik untuk memperbesar"
+          >
+            <img
+              src={imgSrc}
+              alt={`Bukti ${row.ticketNumber}`}
+              className="h-11 w-14 object-cover transition-transform group-hover:scale-105"
+            />
+          </button>
+        );
+      },
+    },
+    {
       key: "severity",
-      header: "Keparahan",
+      header: "Prioritas",
       render: (row) => <StatusBadge status={row.severity} />,
     },
     {
@@ -154,7 +388,7 @@ export default function ComplaintsPage() {
           <StatusBadge status={row.status} />
           {row.resolvedDate && (
             <p className="mt-1 text-[11px] text-muted-foreground">
-              Selesai: {row.resolvedDate}
+              Selesai: {formatDateID(row.resolvedDate)}
             </p>
           )}
         </div>
@@ -164,30 +398,71 @@ export default function ComplaintsPage() {
       key: "actions",
       header: "Aksi",
       className: "text-right",
-      render: (row) =>
-        row.status !== "RESOLVED" ? (
+      render: (row) => {
+        if (
+          row._requestMeta?.variant === "CREATE_PENDING" ||
+          row._requestMeta?.variant === "CREATE_REJECTED"
+        ) {
+          return <span className="text-xs text-muted-foreground">-</span>;
+        }
+        if (row._requestMeta?.variant === "TARGET_PENDING") {
+          return (
+            <Button size="sm" variant="outline" disabled>
+              Menunggu Review
+            </Button>
+          );
+        }
+        return row.status !== "RESOLVED" ? (
           <Button
             size="sm"
             variant="outline"
             onClick={() => {
               setErrorBanner(null);
+              clearDeleteError();
+              setRequestNotice(null);
               setResolvingTicket(row);
               setInvestigationNotes(
-                canViewInvestigation ? row.investigationNotes ?? "" : ""
+                isAdmin ? row.investigationNotes ?? "" : ""
               );
               setResolutionSummary("");
             }}
           >
             <CheckCircle2 className="mr-1.5 h-3.5 w-3.5" />
-            Selesaikan
+            {isAdmin ? "Selesaikan" : "Ajukan Selesai"}
           </Button>
         ) : (
           <span className="text-xs text-muted-foreground">
             {row.resolutionSummary}
           </span>
-        ),
+        );
+      },
     },
+    ...(isStaff
+      ? [
+          {
+            key: "requestStatus",
+            header: "Status Request",
+            className: "text-right",
+            render: (row: ComplaintTableRow) =>
+              row._requestMeta ? (
+                <StaffRequestStatusCell
+                  variant={row._requestMeta.variant}
+                  request={row._requestMeta.request}
+                  onDelete={(req) => {
+                    clearDeleteError();
+                    setDeletingRequest(req);
+                  }}
+                  isDeleting={isDeletingRequest}
+                />
+              ) : (
+                <StaffRequestStatusCell variant="APPROVED" />
+              ),
+          },
+        ]
+      : []),
   ];
+
+  const activeError = errorBanner || deleteError;
 
   return (
     <div className="space-y-6">
@@ -197,32 +472,46 @@ export default function ComplaintsPage() {
             Resident Complaints
           </h1>
           <p className="text-sm text-muted-foreground">
-            Pencatatan keluhan penghuni, investigasi internal, dan penyelesaian
+            Pencatatan keluhan penghuni, bukti foto pendukung, dan penyelesaian
             tiket.
           </p>
         </div>
         <Button
           onClick={() => {
             setErrorBanner(null);
+            clearDeleteError();
+            setRequestNotice(null);
             handleOpenCreateChange(true);
           }}
         >
           <Plus className="mr-1.5 h-4 w-4" />
-          Laporkan Keluhan
+          {isAdmin ? "Laporkan Keluhan" : "Ajukan Keluhan"}
         </Button>
       </div>
 
-      {errorBanner && (
+      {activeError && (
         <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
-          {errorBanner}
+          {activeError}
+        </div>
+      )}
+
+      {requestNotice && (
+        <div className="rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+          {requestNotice}
         </div>
       )}
 
       <DataTable
         columns={columns}
-        data={complaints}
+        data={displayComplaints}
         keyExtractor={(row) => row.id}
-        isLoading={isLoading}
+        isLoading={isLoading || isRequestsLoading}
+        rowClassName={(row) =>
+          row._requestMeta?.variant === "CREATE_PENDING" ||
+          row._requestMeta?.variant === "TARGET_PENDING"
+            ? "bg-amber-50/40"
+            : undefined
+        }
         emptyMessage="Belum ada keluhan tercatat."
       />
 
@@ -230,7 +519,11 @@ export default function ComplaintsPage() {
       <Dialog open={openCreate} onOpenChange={handleOpenCreateChange}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
-            <DialogTitle>Laporkan Keluhan Penghuni</DialogTitle>
+            <DialogTitle>
+              {isAdmin
+                ? "Laporkan Keluhan Penghuni"
+                : "Ajukan Keluhan Penghuni"}
+            </DialogTitle>
           </DialogHeader>
           <form onSubmit={handleCreate} className="space-y-3.5">
             <div className="grid grid-cols-2 gap-3">
@@ -243,7 +536,7 @@ export default function ComplaintsPage() {
                 />
               </div>
               <div className="space-y-1">
-                <Label>Tingkat Keparahan</Label>
+                <Label>Prioritas / Keparahan</Label>
                 <select
                   value={severity}
                   onChange={(e) =>
@@ -254,6 +547,7 @@ export default function ComplaintsPage() {
                   <option value="LOW">LOW</option>
                   <option value="MEDIUM">MEDIUM</option>
                   <option value="HIGH">HIGH</option>
+                  <option value="CRITICAL">CRITICAL</option>
                 </select>
               </div>
             </div>
@@ -285,17 +579,55 @@ export default function ComplaintsPage() {
                 required
               />
             </div>
+
+            {isAdmin && (
+              <div className="space-y-1.5">
+                <Label htmlFor="complaint-image">
+                  Bukti Gambar (Opsional, JPG/PNG/WEBP maks. 5 MB)
+                </Label>
+                <label
+                  htmlFor="complaint-image"
+                  className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-[#CBD5E1] bg-[#F8FAFC] px-3 py-2.5 text-xs font-medium text-[#475569] hover:border-[#166534] hover:text-[#166534]"
+                >
+                  <Upload className="h-4 w-4" />
+                  <span>
+                    {imageFile ? imageFile.name : "Pilih gambar bukti keluhan"}
+                  </span>
+                </label>
+                <input
+                  id="complaint-image"
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp"
+                  onChange={handleFileChange}
+                  className="hidden"
+                />
+                {imagePreview && (
+                  <div className="relative mt-2 overflow-hidden rounded-lg border border-[#E2E8F0]">
+                    <img
+                      src={imagePreview}
+                      alt="Pratinjau bukti"
+                      className="max-h-40 w-full object-cover"
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+
             <DialogFooter>
               <Button
                 type="button"
                 variant="outline"
                 onClick={() => handleOpenCreateChange(false)}
-                disabled={createMutation.isPending}
+                disabled={isSaving}
               >
                 Batal
               </Button>
-              <Button type="submit" disabled={createMutation.isPending}>
-                {createMutation.isPending ? "Menyimpan..." : "Simpan Keluhan"}
+              <Button type="submit" disabled={isSaving}>
+                {isSaving
+                  ? "Menyimpan..."
+                  : isAdmin
+                    ? "Simpan Keluhan"
+                    : "Kirim Pengajuan"}
               </Button>
             </DialogFooter>
           </form>
@@ -310,11 +642,13 @@ export default function ComplaintsPage() {
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>
-              Selesaikan Tiket {resolvingTicket?.ticketNumber}
+              {isAdmin
+                ? `Selesaikan Tiket ${resolvingTicket?.ticketNumber}`
+                : `Ajukan Penyelesaian ${resolvingTicket?.ticketNumber}`}
             </DialogTitle>
           </DialogHeader>
           <form onSubmit={handleResolve} className="space-y-3.5">
-            {canViewInvestigation && (
+            {isAdmin && (
               <div className="space-y-1">
                 <Label>Catatan Investigasi Internal</Label>
                 <Textarea
@@ -338,17 +672,51 @@ export default function ComplaintsPage() {
                 type="button"
                 variant="outline"
                 onClick={() => handleResolveModalChange(false)}
-                disabled={resolveMutation.isPending}
+                disabled={isResolving}
               >
                 Batal
               </Button>
-              <Button type="submit" disabled={resolveMutation.isPending}>
-                {resolveMutation.isPending ? "Memproses..." : "Tandai RESOLVED"}
+              <Button type="submit" disabled={isResolving}>
+                {isResolving
+                  ? "Memproses..."
+                  : isAdmin
+                    ? "Tandai RESOLVED"
+                    : "Ajukan RESOLVED"}
               </Button>
             </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>
+
+      {/* Modal Pratinjau Foto Penuh */}
+      <Dialog
+        open={Boolean(previewModalUrl)}
+        onOpenChange={(open) => {
+          if (!open) setPreviewModalUrl(null);
+        }}
+      >
+        <DialogContent className="sm:max-w-xl">
+          <DialogHeader>
+            <DialogTitle>Bukti Foto Keluhan</DialogTitle>
+          </DialogHeader>
+          {previewModalUrl && (
+            <img
+              src={previewModalUrl}
+              alt="Bukti keluhan"
+              className="max-h-[70vh] w-full rounded-lg object-contain"
+            />
+          )}
+        </DialogContent>
+      </Dialog>
+
+      <DeleteStaffRequestDialog
+        request={deletingRequest}
+        isDeleting={isDeletingRequest}
+        onOpenChange={(open) => {
+          if (!open) setDeletingRequest(null);
+        }}
+        onConfirm={confirmDeleteRequest}
+      />
     </div>
   );
 }

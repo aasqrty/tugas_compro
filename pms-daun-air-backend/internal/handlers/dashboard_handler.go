@@ -5,6 +5,7 @@ import (
 	"math"
 	"strconv"
 
+	"pms-daun-air-backend/internal/middleware"
 	"pms-daun-air-backend/internal/models"
 
 	"github.com/gofiber/fiber/v3"
@@ -57,10 +58,20 @@ type openComplaintItem struct {
 
 func (h *DashboardHandler) GetSummary(c fiber.Ctx) error {
 	tenantID, _ := c.Locals("tenantId").(int64)
-	propertyIDStr := c.Query("propertyId")
+	isStaff := middleware.IsStaff(c)
 
 	var propertyID int64
-	if propertyIDStr != "" {
+	propertyIDStr := c.Query("propertyId")
+
+	if isStaff {
+		assignedID, ok := middleware.GetAssignedPropertyID(c)
+		if !ok {
+			return models.SendError(c, fiber.StatusForbidden, "UNASSIGNED_PROPERTY", "Akun staff belum ditugaskan ke properti mana pun")
+		}
+		// Paksa filter ke properti milik Staff, abaikan query parameter dari klien
+		propertyID = assignedID
+		propertyIDStr = strconv.FormatInt(assignedID, 10)
+	} else if propertyIDStr != "" {
 		parsed, err := strconv.ParseInt(propertyIDStr, 10, 64)
 		if err != nil {
 			return models.SendError(c, fiber.StatusBadRequest, "INVALID_PARAMETER", "Parameter propertyId harus berupa angka")
@@ -120,32 +131,59 @@ func (h *DashboardHandler) GetSummary(c fiber.Ctx) error {
 		  AND EndDate <= DATEADD(DAY, 30, CAST(SYSDATETIME() AS DATE))
 	`, tenantID, propertyID)
 
-	// 3. Statistik Invoice (DRAFT & ISSUED)
+	// 3. Statistik Invoice (Khusus ADMIN; Staff tidak melihat data keuangan)
 	var draftInvoicesCount, issuedInvoicesCount int
 	var issuedInvoicesAmount float64
-	_ = h.DB.Get(&draftInvoicesCount, `
-		SELECT COUNT(1)
-		FROM dbo.Invoice i
-		LEFT JOIN dbo.RentalContract rc ON i.ContractId = rc.ContractId
-		WHERE i.TenantId = @p1 AND i.Status = 'DRAFT'
-		  AND (@p2 = 0 OR COALESCE(rc.PropertyId, @p2) = @p2)
-	`, tenantID, propertyID)
+	recentInvoices := []recentInvoiceItem{}
 
-	_ = h.DB.Get(&issuedInvoicesCount, `
-		SELECT COUNT(1)
-		FROM dbo.Invoice i
-		LEFT JOIN dbo.RentalContract rc ON i.ContractId = rc.ContractId
-		WHERE i.TenantId = @p1 AND i.Status = 'ISSUED'
-		  AND (@p2 = 0 OR COALESCE(rc.PropertyId, @p2) = @p2)
-	`, tenantID, propertyID)
+	if !isStaff {
+		_ = h.DB.Get(&draftInvoicesCount, `
+			SELECT COUNT(1)
+			FROM dbo.Invoice i
+			LEFT JOIN dbo.RentalContract rc ON i.ContractId = rc.ContractId
+			WHERE i.TenantId = @p1 AND i.Status = 'DRAFT'
+			  AND (@p2 = 0 OR COALESCE(rc.PropertyId, @p2) = @p2)
+		`, tenantID, propertyID)
 
-	_ = h.DB.Get(&issuedInvoicesAmount, `
-		SELECT COALESCE(SUM(i.TotalAmount), 0)
-		FROM dbo.Invoice i
-		LEFT JOIN dbo.RentalContract rc ON i.ContractId = rc.ContractId
-		WHERE i.TenantId = @p1 AND i.Status = 'ISSUED'
-		  AND (@p2 = 0 OR COALESCE(rc.PropertyId, @p2) = @p2)
-	`, tenantID, propertyID)
+		_ = h.DB.Get(&issuedInvoicesCount, `
+			SELECT COUNT(1)
+			FROM dbo.Invoice i
+			LEFT JOIN dbo.RentalContract rc ON i.ContractId = rc.ContractId
+			WHERE i.TenantId = @p1 AND i.Status = 'ISSUED'
+			  AND (@p2 = 0 OR COALESCE(rc.PropertyId, @p2) = @p2)
+		`, tenantID, propertyID)
+
+		_ = h.DB.Get(&issuedInvoicesAmount, `
+			SELECT COALESCE(SUM(i.TotalAmount), 0)
+			FROM dbo.Invoice i
+			LEFT JOIN dbo.RentalContract rc ON i.ContractId = rc.ContractId
+			WHERE i.TenantId = @p1 AND i.Status = 'ISSUED'
+			  AND (@p2 = 0 OR COALESCE(rc.PropertyId, @p2) = @p2)
+		`, tenantID, propertyID)
+
+		if err := h.DB.Select(&recentInvoices, `
+			SELECT TOP 5
+			       CAST(i.InvoiceId AS VARCHAR(20)) AS Id,
+			       i.InvoiceNumber,
+			       cust.FullName AS CustomerName,
+			       COALESCE(u.UnitCode, '-') AS UnitNumber,
+			       CONVERT(VARCHAR(10), i.DueDate, 23) AS DueDate,
+			       i.TotalAmount AS Amount,
+			       i.Status
+			FROM dbo.Invoice i
+			INNER JOIN dbo.Customer cust ON i.CustomerId = cust.CustomerId
+			LEFT JOIN dbo.RentalContract rc ON i.ContractId = rc.ContractId
+			LEFT JOIN dbo.Unit u ON rc.UnitId = u.UnitId
+			WHERE i.TenantId = @p1 AND i.Status IN ('DRAFT', 'ISSUED')
+			  AND (@p2 = 0 OR COALESCE(rc.PropertyId, @p2) = @p2)
+			ORDER BY i.InvoiceId DESC
+		`, tenantID, propertyID); err != nil {
+			log.Println("SQL ERROR Dashboard.RecentInvoices:", err)
+		}
+		if recentInvoices == nil {
+			recentInvoices = []recentInvoiceItem{}
+		}
+	}
 
 	// 4. Keluhan Aktif & Maintenance Pending
 	var openComplaintsCount, pendingMaintenanceCount int
@@ -161,32 +199,7 @@ func (h *DashboardHandler) GetSummary(c fiber.Ctx) error {
 		  AND (@p2 = 0 OR PropertyId = @p2)
 	`, tenantID, propertyID)
 
-	// 5. Daftar 5 Tagihan Terbaru
-	var recentInvoices []recentInvoiceItem
-	if err := h.DB.Select(&recentInvoices, `
-		SELECT TOP 5
-		       CAST(i.InvoiceId AS VARCHAR(20)) AS Id,
-		       i.InvoiceNumber,
-		       cust.FullName AS CustomerName,
-		       COALESCE(u.UnitCode, '-') AS UnitNumber,
-		       CONVERT(VARCHAR(10), i.DueDate, 23) AS DueDate,
-		       i.TotalAmount AS Amount,
-		       i.Status
-		FROM dbo.Invoice i
-		INNER JOIN dbo.Customer cust ON i.CustomerId = cust.CustomerId
-		LEFT JOIN dbo.RentalContract rc ON i.ContractId = rc.ContractId
-		LEFT JOIN dbo.Unit u ON rc.UnitId = u.UnitId
-		WHERE i.TenantId = @p1 AND i.Status IN ('DRAFT', 'ISSUED')
-		  AND (@p2 = 0 OR COALESCE(rc.PropertyId, @p2) = @p2)
-		ORDER BY i.InvoiceId DESC
-	`, tenantID, propertyID); err != nil {
-		log.Println("SQL ERROR Dashboard.RecentInvoices:", err)
-	}
-	if recentInvoices == nil {
-		recentInvoices = []recentInvoiceItem{}
-	}
-
-	// 6. Daftar Keluhan Terbuka
+	// 5. Daftar Keluhan Terbuka
 	var openComplaints []openComplaintItem
 	if err := h.DB.Select(&openComplaints, `
 		SELECT TOP 5

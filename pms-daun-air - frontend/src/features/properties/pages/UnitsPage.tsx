@@ -1,7 +1,14 @@
 import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { ChevronDown, Plus, Search } from "lucide-react";
+import {
+  Building2,
+  ChevronDown,
+  Plus,
+  RotateCcw,
+  Search,
+  Trash2,
+} from "lucide-react";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -19,6 +26,7 @@ import { formatRupiah } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth-store";
 import {
   fetchBuildingsByProperty,
+  fetchDeletedUnitsByProperty,
   fetchUnitsByProperty,
 } from "../api/property.api";
 import { UnitFormDialog } from "../components/UnitFormDialog";
@@ -91,12 +99,13 @@ export default function UnitsPage() {
   const activePropertyId = useAuthStore(
     (state) => state.activePropertyId ?? "1"
   );
-  const isSuperAdmin = useAuthStore((state) => state.hasRole(["SUPER_ADMIN"]));
+  const isSuperAdmin = useAuthStore((state) => state.hasRole(["ADMIN"]));
 
   const { data: properties = EMPTY_PROPERTIES, isLoading: isPropertiesLoading } =
     usePropertiesList();
   const { data: unitTypes = EMPTY_UNIT_TYPES } = useUnitTypes();
 
+  const [activeTab, setActiveTab] = useState<"ACTIVE" | "TRASH">("ACTIVE");
   const [selectedPropertyId, setSelectedPropertyId] =
     useState<string>(initialPropertyId);
   const [selectedBuildingId, setSelectedBuildingId] =
@@ -109,7 +118,13 @@ export default function UnitsPage() {
   const [dialogPropertyId, setDialogPropertyId] = useState<string>("");
   const [editingUnit, setEditingUnit] = useState<UnitItem | null>(null);
   const [deletingUnit, setDeletingUnit] = useState<UnitItem | null>(null);
+  const [permanentDeletingUnit, setPermanentDeletingUnit] =
+    useState<UnitItem | null>(null);
+  const [restoringId, setRestoringId] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [successBanner, setSuccessBanner] = useState<string | null>(null);
+
+  const isTrashTab = isSuperAdmin && activeTab === "TRASH";
 
   const targetProperties = useMemo(() => {
     if (selectedPropertyId === "ALL") return properties;
@@ -129,6 +144,15 @@ export default function UnitsPage() {
       queryKey: ["units", p.id],
       queryFn: () => fetchUnitsByProperty(p.id),
       staleTime: 5 * 60 * 1000,
+    })),
+  });
+
+  const deletedUnitQueries = useQueries({
+    queries: targetProperties.map((p) => ({
+      queryKey: ["units", "trash", p.id],
+      queryFn: () => fetchDeletedUnitsByProperty(p.id),
+      enabled: isSuperAdmin,
+      staleTime: 60 * 1000,
     })),
   });
 
@@ -156,18 +180,28 @@ export default function UnitsPage() {
     return list;
   }, [unitQueries]);
 
+  const deletedUnits = useMemo(() => {
+    const list: UnitItem[] = [];
+    for (const q of deletedUnitQueries) {
+      if (q.data) list.push(...q.data);
+    }
+    return list;
+  }, [deletedUnitQueries]);
+
   const defaultPropertyId =
     selectedPropertyId !== "ALL"
       ? selectedPropertyId
       : properties.find((p) => p.id === activePropertyId)?.id ??
-        properties[0]?.id ??
-        activePropertyId;
+      properties[0]?.id ??
+      activePropertyId;
 
   const effectiveDialogPropertyId =
     editingUnit?.propertyId ?? (dialogPropertyId || defaultPropertyId);
 
   const mutationPropertyId =
-    deletingUnit?.propertyId ?? effectiveDialogPropertyId;
+    permanentDeletingUnit?.propertyId ??
+    deletingUnit?.propertyId ??
+    effectiveDialogPropertyId;
 
   const {
     data: dialogBuildings = EMPTY_BUILDINGS,
@@ -179,14 +213,21 @@ export default function UnitsPage() {
     staleTime: 5 * 60 * 1000,
   });
 
-  const { createMutation, updateMutation, deleteMutation } =
-    usePropertyMutations(mutationPropertyId);
+  const {
+    createMutation,
+    updateMutation,
+    deleteMutation,
+    restoreUnitMutation,
+    permanentDeleteUnitMutation,
+  } = usePropertyMutations(mutationPropertyId);
+
+  const sourceUnits = isTrashTab ? deletedUnits : units;
 
   const filteredUnits = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return units.filter((u) => {
+    return sourceUnits.filter((u) => {
       const matchesStatus =
-        statusFilter === "ALL" || u.status === statusFilter;
+        isTrashTab || statusFilter === "ALL" || u.status === statusFilter;
       const matchesBuilding =
         selectedBuildingId === "ALL" ||
         (selectedBuildingId === "UNASSIGNED"
@@ -206,7 +247,8 @@ export default function UnitsPage() {
       return matchesStatus && matchesBuilding && matchesType && matchesSearch;
     });
   }, [
-    units,
+    sourceUnits,
+    isTrashTab,
     statusFilter,
     selectedBuildingId,
     selectedUnitTypeId,
@@ -214,13 +256,15 @@ export default function UnitsPage() {
     propertyMap,
   ]);
 
-  const isUnitsLoading =
-    isPropertiesLoading || unitQueries.some((q) => q.isLoading);
+  const isUnitsLoading = isTrashTab
+    ? isPropertiesLoading || deletedUnitQueries.some((q) => q.isLoading)
+    : isPropertiesLoading || unitQueries.some((q) => q.isLoading);
 
   const handleSaveUnit = async (values: UnitFormValues) => {
     if (createMutation.isPending || updateMutation.isPending) return;
     try {
       setErrorBanner(null);
+      setSuccessBanner(null);
       if (editingUnit) {
         await updateMutation.mutateAsync({
           id: editingUnit.id,
@@ -248,6 +292,7 @@ export default function UnitsPage() {
       return;
     }
     setErrorBanner(null);
+    setSuccessBanner(null);
     setDeletingUnit(unit);
   };
 
@@ -255,13 +300,56 @@ export default function UnitsPage() {
     if (!deletingUnit || deleteMutation.isPending) return;
     try {
       setErrorBanner(null);
+      setSuccessBanner(null);
       await deleteMutation.mutateAsync(deletingUnit.id);
+      setSuccessBanner(
+        `Unit "${deletingUnit.unitCode}" dipindahkan ke Tempat Sampah (Trash).`
+      );
       setDeletingUnit(null);
     } catch (err) {
       setErrorBanner(
         err instanceof Error ? err.message : "Gagal menghapus unit."
       );
       setDeletingUnit(null);
+    }
+  };
+
+  const handleRestoreUnit = async (unit: UnitItem) => {
+    if (restoreUnitMutation.isPending) return;
+    setErrorBanner(null);
+    setSuccessBanner(null);
+    setRestoringId(unit.id);
+    try {
+      await restoreUnitMutation.mutateAsync(unit.id);
+      setSuccessBanner(
+        `Unit "${unit.unitCode}" berhasil dipulihkan dengan status AVAILABLE.`
+      );
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : "Gagal memulihkan unit."
+      );
+    } finally {
+      setRestoringId(null);
+    }
+  };
+
+  const handleConfirmPermanentDeleteUnit = async () => {
+    if (!permanentDeletingUnit || permanentDeleteUnitMutation.isPending) return;
+    try {
+      setErrorBanner(null);
+      setSuccessBanner(null);
+      await permanentDeleteUnitMutation.mutateAsync(permanentDeletingUnit.id);
+      setSuccessBanner(
+        `Unit "${permanentDeletingUnit.unitCode}" berhasil dihapus secara permanen.`
+      );
+      setPermanentDeletingUnit(null);
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error
+          ? err.message
+          : "Gagal menghapus unit secara permanen."
+      );
+      setPermanentDeletingUnit(null);
     }
   };
 
@@ -278,25 +366,87 @@ export default function UnitsPage() {
           </p>
         </div>
 
-        <Button
-          type="button"
-          onClick={() => {
-            setErrorBanner(null);
-            setEditingUnit(null);
-            setDialogPropertyId(defaultPropertyId);
-            setDialogOpen(true);
-          }}
-          disabled={properties.length === 0}
-          className="h-10 self-start rounded-lg bg-[#166534] px-4 text-sm font-semibold text-[#FFFFFF] hover:bg-[#15803D] sm:self-auto"
-        >
-          <Plus className="mr-1.5 h-4 w-4" />
-          Add Room
-        </Button>
+        {isSuperAdmin && (
+          <Button
+            type="button"
+            onClick={() => {
+              setErrorBanner(null);
+              setSuccessBanner(null);
+              setEditingUnit(null);
+              setDialogPropertyId(defaultPropertyId);
+              setDialogOpen(true);
+            }}
+            disabled={properties.length === 0}
+            className="h-10 self-start rounded-lg bg-[#166534] px-4 text-sm font-semibold text-[#FFFFFF] hover:bg-[#15803D] sm:self-auto"
+          >
+            <Plus className="mr-1.5 h-4 w-4" />
+            Add Room
+          </Button>
+        )}
       </div>
 
       {errorBanner && (
         <div className="rounded-xl border border-[#FECACA] bg-[#FEE2E2]/60 px-4 py-3 text-sm text-[#DC2626]">
           {errorBanner}
+        </div>
+      )}
+
+      {successBanner && (
+        <div className="rounded-xl border border-[#BBF7D0] bg-[#DCFCE7]/60 px-4 py-3 text-sm text-[#166534]">
+          {successBanner}
+        </div>
+      )}
+
+      {/* Tab Switcher: Aktif vs Tempat Sampah (Trash) */}
+      {isSuperAdmin && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-[#E2E8F0] pb-3">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab("ACTIVE");
+              setErrorBanner(null);
+            }}
+            className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition-colors ${!isTrashTab
+                ? "bg-[#166534] text-[#FFFFFF]"
+                : "bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0]"
+              }`}
+          >
+            <Building2 className="h-4 w-4" />
+            Kamar Aktif
+            <span
+              className={`rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ${!isTrashTab
+                  ? "bg-white/20 text-white"
+                  : "bg-white text-[#475569]"
+                }`}
+            >
+              {units.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab("TRASH");
+              setErrorBanner(null);
+            }}
+            className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition-colors ${isTrashTab
+                ? "bg-[#DC2626] text-[#FFFFFF]"
+                : "bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0]"
+              }`}
+          >
+            <Trash2 className="h-4 w-4" />
+            Tempat Sampah (Trash)
+            <span
+              className={`rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ${isTrashTab
+                  ? "bg-white/20 text-white"
+                  : deletedUnits.length > 0
+                    ? "bg-[#FEE2E2] text-[#DC2626]"
+                    : "bg-white text-[#475569]"
+                }`}
+            >
+              {deletedUnits.length}
+            </span>
+          </button>
         </div>
       )}
 
@@ -306,7 +456,11 @@ export default function UnitsPage() {
           <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[#64748B]" />
           <input
             type="text"
-            placeholder="Search room code, building, type..."
+            placeholder={
+              isTrashTab
+                ? "Cari unit di Tempat Sampah..."
+                : "Search room code, building, type..."
+            }
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
             className="h-10 w-full rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] pr-3 pl-10 text-sm text-[#0F172A] placeholder:text-[#64748B] outline-none focus:border-[#166534]"
@@ -378,25 +532,27 @@ export default function UnitsPage() {
             />
           </div>
 
-          <div className="relative">
-            <select
-              aria-label="Filter status kamar"
-              value={statusFilter}
-              onChange={(e) =>
-                setStatusFilter(e.target.value as "ALL" | UnitStatus)
-              }
-              className="h-10 w-full cursor-pointer appearance-none rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] pr-9 pl-3.5 text-sm text-[#0F172A] outline-none focus:border-[#166534] lg:w-40"
-            >
-              <option value="ALL">All statuses</option>
-              <option value="AVAILABLE">Available</option>
-              <option value="OCCUPIED">Occupied</option>
-              <option value="MAINTENANCE">Maintenance</option>
-            </select>
-            <ChevronDown
-              size={15}
-              className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-[#64748B]"
-            />
-          </div>
+          {!isTrashTab && (
+            <div className="relative">
+              <select
+                aria-label="Filter status kamar"
+                value={statusFilter}
+                onChange={(e) =>
+                  setStatusFilter(e.target.value as "ALL" | UnitStatus)
+                }
+                className="h-10 w-full cursor-pointer appearance-none rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] pr-9 pl-3.5 text-sm text-[#0F172A] outline-none focus:border-[#166534] lg:w-40"
+              >
+                <option value="ALL">All statuses</option>
+                <option value="AVAILABLE">Available</option>
+                <option value="OCCUPIED">Occupied</option>
+                <option value="MAINTENANCE">Maintenance</option>
+              </select>
+              <ChevronDown
+                size={15}
+                className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-[#64748B]"
+              />
+            </div>
+          )}
         </div>
       </div>
 
@@ -407,7 +563,9 @@ export default function UnitsPage() {
         ) : filteredUnits.length === 0 ? (
           <div className="px-6 py-12 text-center">
             <p className="text-sm text-[#64748B]">
-              Tidak ada unit kamar yang sesuai dengan filter.
+              {isTrashTab
+                ? "Tempat Sampah kosong. Tidak ada unit kamar yang dihapus."
+                : "Tidak ada unit kamar yang sesuai dengan filter."}
             </p>
           </div>
         ) : (
@@ -464,40 +622,71 @@ export default function UnitsPage() {
                           <StatusBadge status={row.status} />
                         </td>
                         <td className="px-6 py-4 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-2 text-sm">
-                            <Link
-                              to={`/units/${row.id}`}
-                              className="font-medium text-[#166534] hover:underline"
-                            >
-                              View
-                            </Link>
-                            <span className="text-[#CBD5E1]">·</span>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setErrorBanner(null);
-                                setEditingUnit(row);
-                                setDialogPropertyId(row.propertyId);
-                                setDialogOpen(true);
-                              }}
-                              className="font-medium text-[#166534] hover:underline"
-                            >
-                              Edit
-                            </button>
-                            {isSuperAdmin && (
-                              <>
-                                <span className="text-[#CBD5E1]">·</span>
-                                <button
-                                  type="button"
-                                  onClick={() => handleRequestDeleteUnit(row)}
-                                  disabled={deleteMutation.isPending}
-                                  className="font-medium text-[#DC2626] hover:underline disabled:opacity-50"
-                                >
-                                  Delete
-                                </button>
-                              </>
-                            )}
-                          </div>
+                          {isTrashTab ? (
+                            <div className="inline-flex items-center gap-2 text-sm">
+                              <button
+                                type="button"
+                                onClick={() => void handleRestoreUnit(row)}
+                                disabled={restoreUnitMutation.isPending}
+                                className="inline-flex items-center gap-1 font-medium text-[#166534] hover:underline disabled:opacity-50"
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" />
+                                {restoringId === row.id
+                                  ? "Memulihkan..."
+                                  : "Pulihkan"}
+                              </button>
+                              <span className="text-[#CBD5E1]">·</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setErrorBanner(null);
+                                  setSuccessBanner(null);
+                                  setPermanentDeletingUnit(row);
+                                }}
+                                disabled={permanentDeleteUnitMutation.isPending}
+                                className="inline-flex items-center gap-1 font-medium text-[#DC2626] hover:underline disabled:opacity-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                Hapus Permanen
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="inline-flex items-center gap-2 text-sm">
+                              <Link
+                                to={`/units/${row.id}`}
+                                className="font-medium text-[#166534] hover:underline"
+                              >
+                                View
+                              </Link>
+                              <span className="text-[#CBD5E1]">·</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setErrorBanner(null);
+                                  setSuccessBanner(null);
+                                  setEditingUnit(row);
+                                  setDialogPropertyId(row.propertyId);
+                                  setDialogOpen(true);
+                                }}
+                                className="font-medium text-[#166534] hover:underline"
+                              >
+                                Edit
+                              </button>
+                              {isSuperAdmin && (
+                                <>
+                                  <span className="text-[#CBD5E1]">·</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRequestDeleteUnit(row)}
+                                    disabled={deleteMutation.isPending}
+                                    className="font-medium text-[#DC2626] hover:underline disabled:opacity-50"
+                                  >
+                                    Delete
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          )}
                         </td>
                       </tr>
                     );
@@ -518,7 +707,9 @@ export default function UnitsPage() {
           <MobileCardSkeleton count={3} />
         ) : filteredUnits.length === 0 ? (
           <div className="rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-4 py-10 text-center text-sm text-[#64748B]">
-            Tidak ada unit kamar yang sesuai dengan filter.
+            {isTrashTab
+              ? "Tempat Sampah kosong. Tidak ada unit kamar yang dihapus."
+              : "Tidak ada unit kamar yang sesuai dengan filter."}
           </div>
         ) : (
           <div className="space-y-3">
@@ -563,36 +754,67 @@ export default function UnitsPage() {
                 )}
 
                 <div className="mt-3 flex items-center justify-end gap-3 text-sm">
-                  <Link
-                    to={`/units/${row.id}`}
-                    className="font-medium text-[#166534] hover:underline"
-                  >
-                    View
-                  </Link>
-                  <span className="text-[#CBD5E1]">·</span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setErrorBanner(null);
-                      setEditingUnit(row);
-                      setDialogPropertyId(row.propertyId);
-                      setDialogOpen(true);
-                    }}
-                    className="font-medium text-[#166534] hover:underline"
-                  >
-                    Edit
-                  </button>
-                  {isSuperAdmin && (
+                  {isTrashTab ? (
                     <>
+                      <button
+                        type="button"
+                        onClick={() => void handleRestoreUnit(row)}
+                        disabled={restoreUnitMutation.isPending}
+                        className="inline-flex items-center gap-1 font-medium text-[#166534] hover:underline disabled:opacity-50"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        {restoringId === row.id ? "Memulihkan..." : "Pulihkan"}
+                      </button>
                       <span className="text-[#CBD5E1]">·</span>
                       <button
                         type="button"
-                        onClick={() => handleRequestDeleteUnit(row)}
-                        disabled={deleteMutation.isPending}
-                        className="font-medium text-[#DC2626] hover:underline disabled:opacity-50"
+                        onClick={() => {
+                          setErrorBanner(null);
+                          setSuccessBanner(null);
+                          setPermanentDeletingUnit(row);
+                        }}
+                        disabled={permanentDeleteUnitMutation.isPending}
+                        className="inline-flex items-center gap-1 font-medium text-[#DC2626] hover:underline disabled:opacity-50"
                       >
-                        Delete
+                        <Trash2 className="h-3.5 w-3.5" />
+                        Hapus Permanen
                       </button>
+                    </>
+                  ) : (
+                    <>
+                      <Link
+                        to={`/units/${row.id}`}
+                        className="font-medium text-[#166534] hover:underline"
+                      >
+                        View
+                      </Link>
+                      <span className="text-[#CBD5E1]">·</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setErrorBanner(null);
+                          setSuccessBanner(null);
+                          setEditingUnit(row);
+                          setDialogPropertyId(row.propertyId);
+                          setDialogOpen(true);
+                        }}
+                        className="font-medium text-[#166534] hover:underline"
+                      >
+                        Edit
+                      </button>
+                      {isSuperAdmin && (
+                        <>
+                          <span className="text-[#CBD5E1]">·</span>
+                          <button
+                            type="button"
+                            onClick={() => handleRequestDeleteUnit(row)}
+                            disabled={deleteMutation.isPending}
+                            className="font-medium text-[#DC2626] hover:underline disabled:opacity-50"
+                          >
+                            Delete
+                          </button>
+                        </>
+                      )}
                     </>
                   )}
                 </div>
@@ -626,7 +848,7 @@ export default function UnitsPage() {
         isSubmitting={createMutation.isPending || updateMutation.isPending}
       />
 
-      {/* Delete Unit Confirmation Dialog */}
+      {/* Soft-Delete Unit Confirmation Dialog */}
       <AlertDialog
         open={Boolean(deletingUnit)}
         onOpenChange={(nextOpen) => {
@@ -638,11 +860,11 @@ export default function UnitsPage() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              Hapus Unit {deletingUnit?.unitCode}?
+              Pindahkan Unit {deletingUnit?.unitCode} ke Tempat Sampah?
             </AlertDialogTitle>
             <AlertDialogDescription>
-              Unit kamar berstatus {deletingUnit?.status} ini akan dihapus
-              secara permanen dari daftar unit properti.
+              Unit kamar berstatus {deletingUnit?.status} ini akan dipindahkan
+              ke Tempat Sampah (Trash) dan dapat dipulihkan sewaktu-waktu.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -654,7 +876,49 @@ export default function UnitsPage() {
               onClick={handleConfirmDeleteUnit}
               disabled={deleteMutation.isPending}
             >
-              {deleteMutation.isPending ? "Menghapus..." : "Hapus Permanen"}
+              {deleteMutation.isPending
+                ? "Memindahkan..."
+                : "Ya, Pindahkan ke Trash"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Permanent-Delete Unit Confirmation Dialog */}
+      <AlertDialog
+        open={Boolean(permanentDeletingUnit)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !permanentDeleteUnitMutation.isPending) {
+            setPermanentDeletingUnit(null);
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Hapus Permanen Unit {permanentDeletingUnit?.unitCode}?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              Tindakan ini tidak dapat dibatalkan. Unit{" "}
+              {permanentDeletingUnit?.unitCode} akan dihapus permanen dari
+              database. (Ditolak otomatis jika unit memiliki riwayat kontrak
+              atau masih terhubung dengan fasilitas.)
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel
+              disabled={permanentDeleteUnitMutation.isPending}
+            >
+              Batal
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={handleConfirmPermanentDeleteUnit}
+              disabled={permanentDeleteUnitMutation.isPending}
+            >
+              {permanentDeleteUnitMutation.isPending
+                ? "Menghapus Permanen..."
+                : "Ya, Hapus Permanen"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

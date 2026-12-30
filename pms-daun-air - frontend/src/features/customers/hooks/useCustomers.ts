@@ -4,12 +4,15 @@ import { createCustomer, fetchCustomers } from "../api/customer.api";
 import type { CreateCustomerPayload } from "../types/customer.types";
 
 export function useCustomers() {
-  const activePropertyId = useAuthStore(
-    (state) => state.activePropertyId ?? "1"
+  const isStaff = useAuthStore((state) => state.isStaff());
+  const assignedPropertyId = useAuthStore(
+    (state) => state.user?.assignedPropertyId ?? state.activePropertyId ?? "1"
   );
+  const scopedPropertyId = isStaff ? String(assignedPropertyId) : undefined;
+
   return useQuery({
-    queryKey: ["customers", activePropertyId],
-    queryFn: () => fetchCustomers(activePropertyId),
+    queryKey: ["customers", scopedPropertyId ?? "ALL"],
+    queryFn: () => fetchCustomers(scopedPropertyId),
   });
 }
 

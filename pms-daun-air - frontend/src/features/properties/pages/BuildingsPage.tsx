@@ -3,7 +3,24 @@ import { Link } from "react-router-dom";
 import { useMutation, useQueries, useQueryClient } from "@tanstack/react-query";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { Building2, ChevronDown, Plus, Search } from "lucide-react";
+import {
+  Building2,
+  ChevronDown,
+  Plus,
+  RotateCcw,
+  Search,
+  Trash2,
+} from "lucide-react";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -19,6 +36,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useAuthStore } from "@/stores/auth-store";
 import {
   fetchBuildingsByProperty,
+  fetchDeletedBuildingsByProperty,
   fetchUnitsByProperty,
   updateBuilding,
 } from "../api/property.api";
@@ -85,18 +103,28 @@ export default function BuildingsPage() {
   const activePropertyId = useAuthStore(
     (state) => state.activePropertyId ?? "1"
   );
+  const canManage = useAuthStore((state) => state.hasRole(["ADMIN"]));
   const { data: properties = EMPTY_PROPERTIES, isLoading: isPropertiesLoading } =
     usePropertiesList();
 
+  const [activeTab, setActiveTab] = useState<"ACTIVE" | "TRASH">("ACTIVE");
   const [selectedPropertyId, setSelectedPropertyId] = useState<string>("ALL");
   const [buildingSearch, setBuildingSearch] = useState("");
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingBuilding, setEditingBuilding] = useState<BuildingItem | null>(
     null
   );
+  const [deletingBuilding, setDeletingBuilding] =
+    useState<BuildingItem | null>(null);
+  const [permanentDeletingBuilding, setPermanentDeletingBuilding] =
+    useState<BuildingItem | null>(null);
+  const [restoringId, setRestoringId] = useState<string | null>(null);
   const [formPropertyId, setFormPropertyId] = useState(activePropertyId);
   const [buildingError, setBuildingError] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [successBanner, setSuccessBanner] = useState<string | null>(null);
+
+  const isTrashTab = canManage && activeTab === "TRASH";
 
   const targetProperties = useMemo(() => {
     if (selectedPropertyId === "ALL") return properties;
@@ -111,6 +139,15 @@ export default function BuildingsPage() {
     })),
   });
 
+  const deletedBuildingQueries = useQueries({
+    queries: targetProperties.map((p) => ({
+      queryKey: ["buildings", "trash", p.id],
+      queryFn: () => fetchDeletedBuildingsByProperty(p.id),
+      enabled: canManage,
+      staleTime: 60 * 1000,
+    })),
+  });
+
   const unitQueries = useQueries({
     queries: targetProperties.map((p) => ({
       queryKey: ["units", p.id],
@@ -120,9 +157,18 @@ export default function BuildingsPage() {
   });
 
   const targetMutationPropId =
-    editingBuilding?.propertyId ?? formPropertyId ?? activePropertyId;
-  const { createBuildingMutation } =
-    usePropertyMutations(targetMutationPropId);
+    deletingBuilding?.propertyId ??
+    permanentDeletingBuilding?.propertyId ??
+    editingBuilding?.propertyId ??
+    formPropertyId ??
+    activePropertyId;
+
+  const {
+    createBuildingMutation,
+    deleteBuildingMutation,
+    restoreBuildingMutation,
+    permanentDeleteBuildingMutation,
+  } = usePropertyMutations(targetMutationPropId);
 
   const updateBuildingMutation = useMutation({
     mutationFn: (payload: UpdateBuildingPayload) => updateBuilding(payload),
@@ -152,6 +198,14 @@ export default function BuildingsPage() {
     return list;
   }, [buildingQueries]);
 
+  const allDeletedBuildings = useMemo(() => {
+    const list: BuildingItem[] = [];
+    for (const q of deletedBuildingQueries) {
+      if (q.data) list.push(...q.data);
+    }
+    return list;
+  }, [deletedBuildingQueries]);
+
   const allUnits = useMemo(() => {
     const list: UnitItem[] = [];
     for (const q of unitQueries) {
@@ -170,10 +224,12 @@ export default function BuildingsPage() {
     return counts;
   }, [allUnits]);
 
+  const sourceBuildings = isTrashTab ? allDeletedBuildings : allBuildings;
+
   const filteredBuildings = useMemo(() => {
     const q = buildingSearch.trim().toLowerCase();
-    if (!q) return allBuildings;
-    return allBuildings.filter((b) => {
+    if (!q) return sourceBuildings;
+    return sourceBuildings.filter((b) => {
       const prop = propertyMap[b.propertyId];
       return (
         b.name.toLowerCase().includes(q) ||
@@ -182,10 +238,11 @@ export default function BuildingsPage() {
         (prop?.propertyCode.toLowerCase().includes(q) ?? false)
       );
     });
-  }, [allBuildings, buildingSearch, propertyMap]);
+  }, [sourceBuildings, buildingSearch, propertyMap]);
 
-  const isLoading =
-    isPropertiesLoading || buildingQueries.some((q) => q.isLoading);
+  const isLoading = isTrashTab
+    ? isPropertiesLoading || deletedBuildingQueries.some((q) => q.isLoading)
+    : isPropertiesLoading || buildingQueries.some((q) => q.isLoading);
 
   const {
     register,
@@ -206,14 +263,15 @@ export default function BuildingsPage() {
       selectedPropertyId !== "ALL"
         ? selectedPropertyId
         : properties.find((p) => p.id === activePropertyId)?.id ??
-          properties[0]?.id ??
-          activePropertyId;
+        properties[0]?.id ??
+        activePropertyId;
     const defaultProp = propertyMap[defaultPropId];
 
     setEditingBuilding(null);
     setFormPropertyId(defaultPropId);
     setBuildingError(null);
     setErrorBanner(null);
+    setSuccessBanner(null);
     reset({
       buildingCode: "",
       name: "",
@@ -227,6 +285,7 @@ export default function BuildingsPage() {
     setFormPropertyId(bld.propertyId);
     setBuildingError(null);
     setErrorBanner(null);
+    setSuccessBanner(null);
     reset({
       buildingCode: bld.buildingCode,
       name: bld.name,
@@ -253,6 +312,7 @@ export default function BuildingsPage() {
     try {
       setBuildingError(null);
       setErrorBanner(null);
+      setSuccessBanner(null);
 
       if (editingBuilding) {
         await updateBuildingMutation.mutateAsync({
@@ -280,6 +340,76 @@ export default function BuildingsPage() {
     }
   };
 
+  const handleConfirmDeleteBuilding = async () => {
+    if (!deletingBuilding || deleteBuildingMutation.isPending) return;
+    setErrorBanner(null);
+    setSuccessBanner(null);
+    try {
+      await deleteBuildingMutation.mutateAsync({
+        propertyId: deletingBuilding.propertyId,
+        buildingId: deletingBuilding.id,
+      });
+      setSuccessBanner(
+        `Gedung "${deletingBuilding.name}" dipindahkan ke Tempat Sampah (Trash).`
+      );
+      setDeletingBuilding(null);
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : "Gagal menghapus gedung."
+      );
+      setDeletingBuilding(null);
+    }
+  };
+
+  const handleRestoreBuilding = async (bld: BuildingItem) => {
+    if (restoreBuildingMutation.isPending) return;
+    setErrorBanner(null);
+    setSuccessBanner(null);
+    setRestoringId(bld.id);
+    try {
+      await restoreBuildingMutation.mutateAsync({
+        propertyId: bld.propertyId,
+        buildingId: bld.id,
+      });
+      setSuccessBanner(
+        `Gedung "${bld.name}" berhasil dipulihkan ke daftar gedung aktif.`
+      );
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : "Gagal memulihkan gedung."
+      );
+    } finally {
+      setRestoringId(null);
+    }
+  };
+
+  const handleConfirmPermanentDeleteBuilding = async () => {
+    if (
+      !permanentDeletingBuilding ||
+      permanentDeleteBuildingMutation.isPending
+    )
+      return;
+    setErrorBanner(null);
+    setSuccessBanner(null);
+    try {
+      await permanentDeleteBuildingMutation.mutateAsync({
+        propertyId: permanentDeletingBuilding.propertyId,
+        buildingId: permanentDeletingBuilding.id,
+      });
+      setSuccessBanner(
+        `Gedung "${permanentDeletingBuilding.name}" berhasil dihapus secara permanen.`
+      );
+      setPermanentDeletingBuilding(null);
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error
+          ? err.message
+          : "Gagal menghapus gedung secara permanen."
+      );
+      setPermanentDeletingBuilding(null);
+    }
+  };
+
   const isSubmitting =
     createBuildingMutation.isPending || updateBuildingMutation.isPending;
 
@@ -296,20 +426,81 @@ export default function BuildingsPage() {
           </p>
         </div>
 
-        <Button
-          type="button"
-          onClick={handleOpenAddBuilding}
-          disabled={properties.length === 0}
-          className="h-10 self-start rounded-lg bg-[#166534] px-4 text-sm font-semibold text-[#FFFFFF] hover:bg-[#15803D] sm:self-auto"
-        >
-          <Plus className="mr-1.5 h-4 w-4" />
-          Add Building
-        </Button>
+        {canManage && (
+          <Button
+            type="button"
+            onClick={handleOpenAddBuilding}
+            disabled={properties.length === 0}
+            className="h-10 self-start rounded-lg bg-[#166534] px-4 text-sm font-semibold text-[#FFFFFF] hover:bg-[#15803D] sm:self-auto"
+          >
+            <Plus className="mr-1.5 h-4 w-4" />
+            Add Building
+          </Button>
+        )}
       </div>
 
       {errorBanner && (
         <div className="rounded-xl border border-[#FECACA] bg-[#FEE2E2]/60 px-4 py-3 text-sm text-[#DC2626]">
           {errorBanner}
+        </div>
+      )}
+
+      {successBanner && (
+        <div className="rounded-xl border border-[#BBF7D0] bg-[#DCFCE7]/60 px-4 py-3 text-sm text-[#166534]">
+          {successBanner}
+        </div>
+      )}
+
+      {/* Tab Switcher: Aktif vs Tempat Sampah (Trash) */}
+      {canManage && (
+        <div className="flex flex-wrap items-center gap-2 border-b border-[#E2E8F0] pb-3">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab("ACTIVE");
+              setErrorBanner(null);
+            }}
+            className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition-colors ${!isTrashTab
+                ? "bg-[#166534] text-[#FFFFFF]"
+                : "bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0]"
+              }`}
+          >
+            <Building2 className="h-4 w-4" />
+            Gedung Aktif
+            <span
+              className={`rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ${!isTrashTab
+                  ? "bg-white/20 text-white"
+                  : "bg-white text-[#475569]"
+                }`}
+            >
+              {allBuildings.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveTab("TRASH");
+              setErrorBanner(null);
+            }}
+            className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition-colors ${isTrashTab
+                ? "bg-[#DC2626] text-[#FFFFFF]"
+                : "bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0]"
+              }`}
+          >
+            <Trash2 className="h-4 w-4" />
+            Tempat Sampah (Trash)
+            <span
+              className={`rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ${isTrashTab
+                  ? "bg-white/20 text-white"
+                  : allDeletedBuildings.length > 0
+                    ? "bg-[#FEE2E2] text-[#DC2626]"
+                    : "bg-white text-[#475569]"
+                }`}
+            >
+              {allDeletedBuildings.length}
+            </span>
+          </button>
         </div>
       )}
 
@@ -319,7 +510,11 @@ export default function BuildingsPage() {
           <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[#64748B]" />
           <input
             type="text"
-            placeholder="Search building..."
+            placeholder={
+              isTrashTab
+                ? "Cari gedung di Tempat Sampah..."
+                : "Search building..."
+            }
             value={buildingSearch}
             onChange={(e) => setBuildingSearch(e.target.value)}
             className="h-10 w-full rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] pr-3 pl-10 text-sm text-[#0F172A] placeholder:text-[#64748B] outline-none focus:border-[#166534]"
@@ -353,7 +548,9 @@ export default function BuildingsPage() {
           <TableSkeleton rows={3} />
         ) : filteredBuildings.length === 0 ? (
           <div className="px-6 py-12 text-center text-sm text-[#64748B]">
-            Belum ada gedung yang sesuai dengan filter pencarian.
+            {isTrashTab
+              ? "Tempat Sampah kosong. Tidak ada gedung yang dihapus."
+              : "Belum ada gedung yang sesuai dengan filter pencarian."}
           </div>
         ) : (
           <>
@@ -364,7 +561,7 @@ export default function BuildingsPage() {
                     <th className="px-6 py-3.5">Building</th>
                     <th className="px-4 py-3.5">Code</th>
                     <th className="px-4 py-3.5">Floors</th>
-                    <th className="px-4 py-3.5">Rooms</th>
+                    {!isTrashTab && <th className="px-4 py-3.5">Rooms</th>}
                     <th className="px-6 py-3.5 text-right">Actions</th>
                   </tr>
                 </thead>
@@ -391,26 +588,77 @@ export default function BuildingsPage() {
                         <td className="px-4 py-4 text-[#0F172A] tabular-nums">
                           {bld.totalFloors}
                         </td>
-                        <td className="px-4 py-4 text-[#0F172A] tabular-nums">
-                          {roomCount}
-                        </td>
+                        {!isTrashTab && (
+                          <td className="px-4 py-4 text-[#0F172A] tabular-nums">
+                            {roomCount}
+                          </td>
+                        )}
                         <td className="px-6 py-4 text-right whitespace-nowrap">
-                          <div className="inline-flex items-center gap-2 text-sm">
-                            <Link
-                              to={`/units?propertyId=${bld.propertyId}&buildingId=${bld.id}`}
-                              className="font-medium text-[#166534] hover:underline"
-                            >
-                              View Rooms
-                            </Link>
-                            <span className="text-[#CBD5E1]">·</span>
-                            <button
-                              type="button"
-                              onClick={() => handleOpenEditBuilding(bld)}
-                              className="font-medium text-[#166534] hover:underline"
-                            >
-                              Edit
-                            </button>
-                          </div>
+                          {isTrashTab ? (
+                            <div className="inline-flex items-center gap-2 text-sm">
+                              <button
+                                type="button"
+                                onClick={() => void handleRestoreBuilding(bld)}
+                                disabled={restoreBuildingMutation.isPending}
+                                className="inline-flex items-center gap-1 font-medium text-[#166534] hover:underline disabled:opacity-50"
+                              >
+                                <RotateCcw className="h-3.5 w-3.5" />
+                                {restoringId === bld.id
+                                  ? "Memulihkan..."
+                                  : "Pulihkan"}
+                              </button>
+                              <span className="text-[#CBD5E1]">·</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setErrorBanner(null);
+                                  setSuccessBanner(null);
+                                  setPermanentDeletingBuilding(bld);
+                                }}
+                                disabled={
+                                  permanentDeleteBuildingMutation.isPending
+                                }
+                                className="inline-flex items-center gap-1 font-medium text-[#DC2626] hover:underline disabled:opacity-50"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                                Hapus Permanen
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="inline-flex items-center gap-2 text-sm">
+                              <Link
+                                to={`/units?propertyId=${bld.propertyId}&buildingId=${bld.id}`}
+                                className="font-medium text-[#166534] hover:underline"
+                              >
+                                View Rooms
+                              </Link>
+                              {canManage && (
+                                <>
+                                  <span className="text-[#CBD5E1]">·</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenEditBuilding(bld)}
+                                    className="font-medium text-[#166534] hover:underline"
+                                  >
+                                    Edit
+                                  </button>
+                                  <span className="text-[#CBD5E1]">·</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setErrorBanner(null);
+                                      setSuccessBanner(null);
+                                      setDeletingBuilding(bld);
+                                    }}
+                                    disabled={deleteBuildingMutation.isPending}
+                                    className="font-medium text-[#DC2626] hover:underline disabled:opacity-50"
+                                  >
+                                    Delete
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          )}
                         </td>
                       </tr>
                     );
@@ -431,7 +679,9 @@ export default function BuildingsPage() {
           <MobileCardSkeleton count={3} />
         ) : filteredBuildings.length === 0 ? (
           <div className="rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-4 py-10 text-center text-sm text-[#64748B]">
-            Belum ada gedung yang sesuai dengan filter pencarian.
+            {isTrashTab
+              ? "Tempat Sampah kosong. Tidak ada gedung yang dihapus."
+              : "Belum ada gedung yang sesuai dengan filter pencarian."}
           </div>
         ) : (
           <div className="space-y-3">
@@ -444,12 +694,15 @@ export default function BuildingsPage() {
                   className="rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] p-4"
                 >
                   <div className="flex items-start gap-2.5">
-                    <Building2 className="mt-0.5 h-4 w-4 shrink-0 text-[#166534]" />
+                    <Building2
+                      className={`mt-0.5 h-4 w-4 shrink-0 ${isTrashTab ? "text-[#DC2626]" : "text-[#166534]"
+                        }`}
+                    />
                     <div className="min-w-0 flex-1">
                       <p className="font-bold text-[#0F172A]">{bld.name}</p>
                       <p className="text-xs text-[#64748B]">
-                        {bld.buildingCode} · {bld.totalFloors} Floors ·{" "}
-                        {roomCount} Rooms
+                        {bld.buildingCode} · {bld.totalFloors} Floors
+                        {!isTrashTab ? ` · ${roomCount} Rooms` : ""}
                       </p>
                       {prop && (
                         <p className="mt-0.5 truncate text-xs text-[#64748B]">
@@ -460,20 +713,69 @@ export default function BuildingsPage() {
                   </div>
 
                   <div className="mt-3 flex items-center justify-end gap-2 text-sm">
-                    <Link
-                      to={`/units?propertyId=${bld.propertyId}&buildingId=${bld.id}`}
-                      className="font-medium text-[#166534] hover:underline"
-                    >
-                      View Rooms
-                    </Link>
-                    <span className="text-[#CBD5E1]">·</span>
-                    <button
-                      type="button"
-                      onClick={() => handleOpenEditBuilding(bld)}
-                      className="font-medium text-[#166534] hover:underline"
-                    >
-                      Edit
-                    </button>
+                    {isTrashTab ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => void handleRestoreBuilding(bld)}
+                          disabled={restoreBuildingMutation.isPending}
+                          className="inline-flex items-center gap-1 font-medium text-[#166534] hover:underline disabled:opacity-50"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          {restoringId === bld.id
+                            ? "Memulihkan..."
+                            : "Pulihkan"}
+                        </button>
+                        <span className="text-[#CBD5E1]">·</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setErrorBanner(null);
+                            setSuccessBanner(null);
+                            setPermanentDeletingBuilding(bld);
+                          }}
+                          disabled={permanentDeleteBuildingMutation.isPending}
+                          className="inline-flex items-center gap-1 font-medium text-[#DC2626] hover:underline disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Hapus Permanen
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <Link
+                          to={`/units?propertyId=${bld.propertyId}&buildingId=${bld.id}`}
+                          className="font-medium text-[#166534] hover:underline"
+                        >
+                          View Rooms
+                        </Link>
+                        {canManage && (
+                          <>
+                            <span className="text-[#CBD5E1]">·</span>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenEditBuilding(bld)}
+                              className="font-medium text-[#166534] hover:underline"
+                            >
+                              Edit
+                            </button>
+                            <span className="text-[#CBD5E1]">·</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setErrorBanner(null);
+                                setSuccessBanner(null);
+                                setDeletingBuilding(bld);
+                              }}
+                              disabled={deleteBuildingMutation.isPending}
+                              className="font-medium text-[#DC2626] hover:underline disabled:opacity-50"
+                            >
+                              Delete
+                            </button>
+                          </>
+                        )}
+                      </>
+                    )}
                   </div>
                 </div>
               );
@@ -496,9 +798,8 @@ export default function BuildingsPage() {
             </DialogTitle>
             <DialogDescription>
               {editingBuilding
-                ? `Perbarui informasi gedung pada ${
-                    propertyMap[editingBuilding.propertyId]?.name ?? "properti"
-                  }.`
+                ? `Perbarui informasi gedung pada ${propertyMap[editingBuilding.propertyId]?.name ?? "properti"
+                }.`
                 : "Daftarkan gedung baru di bawah properti terpilih."}
             </DialogDescription>
           </DialogHeader>
@@ -600,6 +901,83 @@ export default function BuildingsPage() {
           </form>
         </DialogContent>
       </Dialog>
+
+      {/* Soft-Delete Building Dialog */}
+      <AlertDialog
+        open={Boolean(deletingBuilding)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !deleteBuildingMutation.isPending) {
+            setDeletingBuilding(null);
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Pindahkan {deletingBuilding?.name} ke Tempat Sampah?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              Gedung {deletingBuilding?.buildingCode} akan dipindahkan ke Tempat
+              Sampah (Trash) dan dapat dipulihkan sewaktu-waktu. (Ditolak jika
+              masih ada unit berstatus OCCUPIED di gedung ini.)
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleteBuildingMutation.isPending}>
+              Batal
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={handleConfirmDeleteBuilding}
+              disabled={deleteBuildingMutation.isPending}
+            >
+              {deleteBuildingMutation.isPending
+                ? "Memindahkan..."
+                : "Ya, Pindahkan ke Trash"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Permanent-Delete Building Dialog */}
+      <AlertDialog
+        open={Boolean(permanentDeletingBuilding)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !permanentDeleteBuildingMutation.isPending) {
+            setPermanentDeletingBuilding(null);
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Hapus Permanen {permanentDeletingBuilding?.name}?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              Tindakan ini tidak dapat dibatalkan. Gedung{" "}
+              {permanentDeletingBuilding?.buildingCode} akan dihapus permanen
+              dari database. (Ditolak otomatis jika masih terhubung dengan data
+              unit atau fasilitas.)
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel
+              disabled={permanentDeleteBuildingMutation.isPending}
+            >
+              Batal
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={handleConfirmPermanentDeleteBuilding}
+              disabled={permanentDeleteBuildingMutation.isPending}
+            >
+              {permanentDeleteBuildingMutation.isPending
+                ? "Menghapus Permanen..."
+                : "Ya, Hapus Permanen"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

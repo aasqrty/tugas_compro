@@ -22,10 +22,10 @@ export const checkInSchema = z
     (data) =>
       !data.startDate ||
       !data.endDate ||
-      new Date(data.endDate) > new Date(data.startDate),
+      new Date(data.endDate) >= new Date(data.startDate),
     {
       message:
-        "Tanggal selesai harus lebih besar dari tanggal mulai (CK_Contract_Date)",
+        "Tanggal selesai tidak boleh mendahului tanggal mulai (CK_Contract_Date)",
       path: ["endDate"],
     }
   )

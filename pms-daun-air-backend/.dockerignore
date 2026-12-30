@@ -1,0 +1,15 @@
+.git
+.gitignore
+.env
+.env.*
+!.env.example
+uploads/*
+*.exe
+*.out
+*.test
+*.log
+tmp/
+bin/
+dist/
+.vscode/
+.idea/

@@ -1,9 +1,5 @@
-
 import { lazy, Suspense, type ReactNode } from "react";
-import {
-  createBrowserRouter,
-  Navigate,
-} from "react-router-dom";
+import { createBrowserRouter, Navigate } from "react-router-dom";
 
 import { AppLayout } from "@/app/layouts/AppLayout";
 import { ProtectedRoute } from "@/features/auth/components/ProtectedRoute";
@@ -49,11 +45,25 @@ const FacilitiesPage = lazy(
 const ComplaintsPage = lazy(
   () => import("@/features/complaints/pages/ComplaintsPage")
 );
+const MasterComplaintsPage = lazy(
+  () => import("@/features/complaints/pages/MasterComplaintsPage")
+);
 const MaintenancePage = lazy(
   () => import("@/features/maintenance/pages/MaintenancePage")
 );
 const ExpensesPage = lazy(
   () => import("@/features/expenses/pages/ExpensesPage")
+);
+const MasterDataPage = lazy(
+  () => import("@/features/master-data/pages/MasterDataPage")
+);
+const StaffPage = lazy(() => import("@/features/staff/pages/StaffPage")
+);
+const StaffRequestsPage = lazy(
+  () => import("@/features/staff-requests/pages/StaffRequestsPage")
+);
+const AuditLogsPage = lazy(
+  () => import("@/features/audit-logs/pages/AuditLogsPage")
 );
 
 function withSuspense(node: ReactNode) {
@@ -70,24 +80,8 @@ function withSuspense(node: ReactNode) {
   );
 }
 
-const SUPER_ADMIN: RoleCode[] = ["SUPER_ADMIN"];
-
-const PROPERTY_ADMINS: RoleCode[] = [
-  "SUPER_ADMIN",
-  "PROPERTY_ADMIN",
-];
-
-const OPERATIONAL_ROLES: RoleCode[] = [
-  "SUPER_ADMIN",
-  "PROPERTY_ADMIN",
-  "STAFF_OPERATIONAL",
-];
-
-const ALL_ROLES: RoleCode[] = [
-  "SUPER_ADMIN",
-  "PROPERTY_ADMIN",
-  "STAFF_OPERATIONAL",
-];
+const ADMIN_ONLY: RoleCode[] = ["ADMIN"];
+const ALL_ROLES: RoleCode[] = ["ADMIN", "STAFF"];
 
 const router = createBrowserRouter([
   {
@@ -116,7 +110,7 @@ const router = createBrowserRouter([
           },
           {
             path: "properties",
-            element: <RoleGuard allowedRoles={PROPERTY_ADMINS} />,
+            element: <RoleGuard allowedRoles={ADMIN_ONLY} />,
             children: [
               {
                 index: true,
@@ -130,7 +124,7 @@ const router = createBrowserRouter([
           },
           {
             path: "buildings",
-            element: <RoleGuard allowedRoles={PROPERTY_ADMINS} />,
+            element: <RoleGuard allowedRoles={ADMIN_ONLY} />,
             children: [
               {
                 index: true,
@@ -140,7 +134,7 @@ const router = createBrowserRouter([
           },
           {
             path: "units",
-            element: <RoleGuard allowedRoles={PROPERTY_ADMINS} />,
+            element: <RoleGuard allowedRoles={ADMIN_ONLY} />,
             children: [
               {
                 index: true,
@@ -153,8 +147,18 @@ const router = createBrowserRouter([
             ],
           },
           {
+            path: "facilities",
+            element: <RoleGuard allowedRoles={ADMIN_ONLY} />,
+            children: [
+              {
+                index: true,
+                element: withSuspense(<FacilitiesPage />),
+              },
+            ],
+          },
+          {
             path: "customers",
-            element: <RoleGuard allowedRoles={OPERATIONAL_ROLES} />,
+            element: <RoleGuard allowedRoles={ALL_ROLES} />,
             children: [
               {
                 index: true,
@@ -164,7 +168,7 @@ const router = createBrowserRouter([
           },
           {
             path: "contracts",
-            element: <RoleGuard allowedRoles={PROPERTY_ADMINS} />,
+            element: <RoleGuard allowedRoles={ALL_ROLES} />,
             children: [
               {
                 index: true,
@@ -174,7 +178,7 @@ const router = createBrowserRouter([
           },
           {
             path: "invoices",
-            element: <RoleGuard allowedRoles={PROPERTY_ADMINS} />,
+            element: <RoleGuard allowedRoles={ADMIN_ONLY} />,
             children: [
               {
                 index: true,
@@ -183,18 +187,18 @@ const router = createBrowserRouter([
             ],
           },
           {
-            path: "facilities",
-            element: <RoleGuard allowedRoles={OPERATIONAL_ROLES} />,
+            path: "master-complaints",
+            element: <RoleGuard allowedRoles={ADMIN_ONLY} />,
             children: [
               {
                 index: true,
-                element: withSuspense(<FacilitiesPage />),
+                element: withSuspense(<MasterComplaintsPage />),
               },
             ],
           },
           {
             path: "complaints",
-            element: <RoleGuard allowedRoles={OPERATIONAL_ROLES} />,
+            element: <RoleGuard allowedRoles={ALL_ROLES} />,
             children: [
               {
                 index: true,
@@ -204,7 +208,7 @@ const router = createBrowserRouter([
           },
           {
             path: "maintenance",
-            element: <RoleGuard allowedRoles={OPERATIONAL_ROLES} />,
+            element: <RoleGuard allowedRoles={ALL_ROLES} />,
             children: [
               {
                 index: true,
@@ -214,11 +218,51 @@ const router = createBrowserRouter([
           },
           {
             path: "expenses",
-            element: <RoleGuard allowedRoles={SUPER_ADMIN} />,
+            element: <RoleGuard allowedRoles={ADMIN_ONLY} />,
             children: [
               {
                 index: true,
                 element: withSuspense(<ExpensesPage />),
+              },
+            ],
+          },
+          {
+            path: "master-data",
+            element: <RoleGuard allowedRoles={ADMIN_ONLY} />,
+            children: [
+              {
+                index: true,
+                element: withSuspense(<MasterDataPage />),
+              },
+            ],
+          },
+          {
+            path: "staff",
+            element: <RoleGuard allowedRoles={ADMIN_ONLY} />,
+            children: [
+              {
+                index: true,
+                element: withSuspense(<StaffPage />),
+              },
+            ],
+          },
+          {
+            path: "audit-logs",
+            element: <RoleGuard allowedRoles={ADMIN_ONLY} />,
+            children: [
+              {
+                index: true,
+                element: withSuspense(<AuditLogsPage />),
+              },
+            ],
+          },
+          {
+            path: "requests",
+            element: <RoleGuard allowedRoles={ALL_ROLES} />,
+            children: [
+              {
+                index: true,
+                element: withSuspense(<StaffRequestsPage />),
               },
             ],
           },

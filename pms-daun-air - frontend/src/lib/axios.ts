@@ -1,4 +1,3 @@
-
 import axios, { type AxiosResponse } from "axios";
 import { useAuthStore } from "@/stores/auth-store";
 import type {
@@ -7,6 +6,7 @@ import type {
   ApiSuccess,
   PaginationMeta,
 } from "@/types/api";
+import { sanitizeErrorMessage } from "./error-mapper";
 
 const api = axios.create({
   baseURL: (import.meta.env.VITE_API_BASE_URL ?? "").trim(),
@@ -57,42 +57,42 @@ export function unwrapApiList<T>(payload: unknown): T[] {
   return [];
 }
 
-function formatErrorBody(body: Partial<ApiError> & { message?: string } | undefined, status?: number): string | null {
-  const baseMessage = body?.error?.message ?? body?.message;
+function extractErrorDetails(
+  body: (Partial<ApiError> & { message?: string }) | undefined
+): string {
   const rawDetails = body?.error?.details;
+  if (!Array.isArray(rawDetails) || rawDetails.length === 0) return "";
 
-  if (Array.isArray(rawDetails) && rawDetails.length > 0) {
-    const detailText = rawDetails
-      .map((item) => {
-        if (item && typeof item === "object" && "message" in item) {
-          const detail = item as ApiErrorDetail;
-          return detail.field ? `${detail.field}: ${detail.message}` : detail.message;
-        }
-        return typeof item === "string" ? item : null;
-      })
-      .filter(Boolean)
-      .join("; ");
-
-    if (baseMessage && detailText) return `${baseMessage} (${detailText})`;
-    if (detailText) return detailText;
-  }
-
-  if (baseMessage) return baseMessage;
-  if (status === 403) {
-    return "Akses ditolak (403): Anda tidak memiliki izin untuk melakukan aksi ini.";
-  }
-  if (status === 422) {
-    return "Validasi gagal (422): Periksa kembali data yang dimasukkan.";
-  }
-  return null;
+  return rawDetails
+    .map((item) => {
+      if (item && typeof item === "object" && "message" in item) {
+        const detail = item as ApiErrorDetail;
+        return detail.message?.trim() || null;
+      }
+      return typeof item === "string" ? item.trim() : null;
+    })
+    .filter(Boolean)
+    .join("; ");
 }
 
-function extractBackendErrorMessage(error: unknown, status?: number): string | null {
-  if (!axios.isAxiosError(error)) return null;
-  const data = error.response?.data as
-    | (Partial<ApiError> & { message?: string })
-    | undefined;
-  return formatErrorBody(data, status);
+function resolveFriendlyErrorMessage(
+  body: (Partial<ApiError> & { message?: string }) | undefined,
+  status?: number,
+  fallbackRawMessage?: string,
+  fallbackCode?: string
+): string {
+  const errorCode = body?.error?.code ?? fallbackCode;
+  const rawMessage =
+    body?.error?.message ?? body?.message ?? fallbackRawMessage;
+
+  const cleanBase = sanitizeErrorMessage(rawMessage, status, errorCode);
+  const detailText = extractErrorDetails(body);
+
+  if (detailText && !cleanBase.includes(detailText)) {
+    return `${cleanBase} (${detailText})`;
+  }
+
+  return cleanBase;
 }
 
 // Request interceptor
@@ -116,18 +116,23 @@ api.interceptors.request.use(
 // Response interceptor
 api.interceptors.response.use(
   (response) => {
-    const body = response.data as Partial<ApiError> | undefined;
+    const body = response.data as
+      | (Partial<ApiError> & { message?: string })
+      | undefined;
     if (body && typeof body === "object" && body.success === false) {
-      const message =
-        formatErrorBody(body, response.status) ??
-        "Permintaan gagal diproses oleh server.";
+      const message = resolveFriendlyErrorMessage(
+        body,
+        response.status,
+        "Permintaan gagal diproses oleh server."
+      );
       return Promise.reject(new Error(message));
     }
     return response;
   },
   (error) => {
-    const status = error.response?.status as number | undefined;
-    const requestUrl = String(error.config?.url ?? "");
+    const isAxios = axios.isAxiosError(error);
+    const status = isAxios ? error.response?.status : undefined;
+    const requestUrl = isAxios ? String(error.config?.url ?? "") : "";
 
     if (status === 401 && !requestUrl.includes("/auth/login")) {
       // Token tidak valid, kedaluwarsa,
@@ -135,9 +140,23 @@ api.interceptors.response.use(
       useAuthStore.getState().clearSession();
     }
 
-    const normalizedMessage = extractBackendErrorMessage(error, status);
-    if (normalizedMessage && error instanceof Error) {
-      error.message = normalizedMessage;
+    const body = isAxios
+      ? (error.response?.data as
+        | (Partial<ApiError> & { message?: string })
+        | undefined)
+      : undefined;
+    const axiosCode = isAxios ? error.code : undefined;
+    const rawMsg = error instanceof Error ? error.message : undefined;
+
+    const friendlyMessage = resolveFriendlyErrorMessage(
+      body,
+      status,
+      rawMsg,
+      axiosCode
+    );
+
+    if (error instanceof Error) {
+      error.message = friendlyMessage;
     }
 
     return Promise.reject(error);

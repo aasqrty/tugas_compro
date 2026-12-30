@@ -2,9 +2,11 @@ import type React from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import {
   Building2,
+  ClipboardCheck,
   Database,
   DoorOpen,
   FileText,
+  History,
   LayoutDashboard,
   Leaf,
   LogIn,
@@ -12,12 +14,14 @@ import {
   MessageSquare,
   ReceiptText,
   Sofa,
+  UserCog,
   Users,
   Wallet,
   Wrench,
   X,
 } from "lucide-react";
 import { useAuth } from "@/features/auth/hooks/useAuth";
+import { useNotificationSummary } from "@/features/notifications/hooks/useNotifications";
 import { useAuthStore } from "@/stores/auth-store";
 import type { RoleCode } from "@/types/auth";
 
@@ -50,7 +54,7 @@ const MENU_GROUPS: MenuGroup[] = [
         label: "Dashboard",
         path: "/dashboard",
         icon: LayoutDashboard,
-        roles: ["SUPER_ADMIN", "PROPERTY_ADMIN", "STAFF_OPERATIONAL"],
+        roles: ["ADMIN", "STAFF"],
       },
     ],
   },
@@ -61,25 +65,25 @@ const MENU_GROUPS: MenuGroup[] = [
         label: "Properties",
         path: "/properties",
         icon: Building2,
-        roles: ["SUPER_ADMIN", "PROPERTY_ADMIN"],
+        roles: ["ADMIN"],
       },
       {
         label: "Buildings",
         path: "/buildings",
         icon: Building2,
-        roles: ["SUPER_ADMIN", "PROPERTY_ADMIN"],
+        roles: ["ADMIN"],
       },
       {
         label: "Rooms / Units",
         path: "/units",
         icon: DoorOpen,
-        roles: ["SUPER_ADMIN", "PROPERTY_ADMIN"],
+        roles: ["ADMIN"],
       },
       {
         label: "Facilities",
         path: "/facilities",
         icon: Sofa,
-        roles: ["SUPER_ADMIN", "PROPERTY_ADMIN", "STAFF_OPERATIONAL"],
+        roles: ["ADMIN"],
       },
     ],
   },
@@ -90,20 +94,20 @@ const MENU_GROUPS: MenuGroup[] = [
         label: "Residents",
         path: "/customers",
         icon: Users,
-        roles: ["SUPER_ADMIN", "PROPERTY_ADMIN", "STAFF_OPERATIONAL"],
+        roles: ["ADMIN", "STAFF"],
       },
       {
         label: "Contracts",
         path: "/contracts",
         icon: FileText,
-        roles: ["SUPER_ADMIN", "PROPERTY_ADMIN"],
+        roles: ["ADMIN", "STAFF"],
         excludeTabs: ["STAYS"],
       },
       {
         label: "Check-in / out",
         path: "/contracts?tab=STAYS",
         icon: LogIn,
-        roles: ["SUPER_ADMIN", "PROPERTY_ADMIN"],
+        roles: ["ADMIN", "STAFF"],
         matchPathPrefix: "/contracts",
         matchTab: "STAYS",
       },
@@ -116,13 +120,13 @@ const MENU_GROUPS: MenuGroup[] = [
         label: "Invoices",
         path: "/invoices",
         icon: ReceiptText,
-        roles: ["SUPER_ADMIN", "PROPERTY_ADMIN"],
+        roles: ["ADMIN"],
       },
       {
         label: "Expenses",
         path: "/expenses",
         icon: Wallet,
-        roles: ["SUPER_ADMIN"],
+        roles: ["ADMIN"],
       },
     ],
   },
@@ -133,13 +137,25 @@ const MENU_GROUPS: MenuGroup[] = [
         label: "Complaints",
         path: "/complaints",
         icon: MessageSquare,
-        roles: ["SUPER_ADMIN", "PROPERTY_ADMIN", "STAFF_OPERATIONAL"],
+        roles: ["ADMIN", "STAFF"],
+      },
+      {
+        label: "Master Complaints",
+        path: "/master-complaints",
+        icon: MessageSquare,
+        roles: ["ADMIN"],
       },
       {
         label: "Maintenance",
         path: "/maintenance",
         icon: Wrench,
-        roles: ["SUPER_ADMIN", "PROPERTY_ADMIN", "STAFF_OPERATIONAL"],
+        roles: ["ADMIN", "STAFF"],
+      },
+      {
+        label: "Requests & Approval",
+        path: "/requests",
+        icon: ClipboardCheck,
+        roles: ["ADMIN", "STAFF"],
       },
     ],
   },
@@ -150,7 +166,19 @@ const MENU_GROUPS: MenuGroup[] = [
         label: "Master Data",
         path: "/master-data",
         icon: Database,
-        roles: ["SUPER_ADMIN", "PROPERTY_ADMIN"],
+        roles: ["ADMIN"],
+      },
+      {
+        label: "Staff Accounts",
+        path: "/staff",
+        icon: UserCog,
+        roles: ["ADMIN"],
+      },
+      {
+        label: "Audit Logs",
+        path: "/audit-logs",
+        icon: History,
+        roles: ["ADMIN"],
       },
     ],
   },
@@ -189,6 +217,9 @@ export function Sidebar({ open, onClose }: SidebarProps) {
   const navigate = useNavigate();
   const { logout } = useAuth();
   const userRoles = useAuthStore((state) => state.user?.roles ?? EMPTY_ROLES);
+  const isAdmin = userRoles.includes("ADMIN");
+  const { data: notificationSummary } = useNotificationSummary();
+  const pendingRequestCount = notificationSummary?.pendingRequestCount ?? 0;
 
   const visibleGroups = MENU_GROUPS.map((group) => ({
     ...group,
@@ -216,12 +247,11 @@ export function Sidebar({ open, onClose }: SidebarProps) {
       )}
 
       <aside
-        className={`fixed inset-y-0 left-0 z-50 flex w-60 flex-col border-r border-[#E2E8F0] bg-[#FFFFFF] transition-transform duration-200 lg:translate-x-0 ${
-          open ? "translate-x-0" : "-translate-x-full"
-        }`}
+        className={`fixed inset-y-0 left-0 z-50 flex w-60 flex-col border-r border-[#E2E8F0] bg-[#FFFFFF] transition-transform duration-200 lg:translate-x-0 ${open ? "translate-x-0" : "-translate-x-full"
+          }`}
       >
         {/* Brand Header */}
-        <div className="flex h-[84px] items-center justify-between px-4">
+        <div className="flex h-21 items-center justify-between px-4">
           <div className="flex items-center gap-3 px-1">
             <Leaf
               size={22}
@@ -248,7 +278,7 @@ export function Sidebar({ open, onClose }: SidebarProps) {
 
         <div className="mx-4 border-t border-[#E2E8F0]" />
 
-        {/* 5 Menu Groups */}
+        {/* Menu Groups */}
         <nav className="flex-1 space-y-4 overflow-y-auto px-4 py-3.5">
           {visibleGroups.map((group) => (
             <div key={group.groupLabel} className="space-y-1">
@@ -263,6 +293,8 @@ export function Sidebar({ open, onClose }: SidebarProps) {
                   location.pathname,
                   location.search
                 );
+                const showPendingBadge =
+                  isAdmin && item.path === "/requests" && pendingRequestCount > 0;
 
                 return (
                   <Link
@@ -270,11 +302,10 @@ export function Sidebar({ open, onClose }: SidebarProps) {
                     to={item.path}
                     onClick={onClose}
                     aria-current={active ? "page" : undefined}
-                    className={`group flex h-10 items-center gap-3 rounded-lg px-3.5 text-sm transition-colors ${
-                      active
+                    className={`group flex h-10 items-center gap-3 rounded-lg px-3.5 text-sm transition-colors ${active
                         ? "bg-[#DCFCE7] font-bold text-[#166534]"
                         : "font-normal text-[#0F172A] hover:bg-[#F8FAFC]"
-                    }`}
+                      }`}
                   >
                     <Icon
                       size={17}
@@ -284,7 +315,12 @@ export function Sidebar({ open, onClose }: SidebarProps) {
                           : "shrink-0 text-[#64748B] group-hover:text-[#0F172A]"
                       }
                     />
-                    <span className="truncate">{item.label}</span>
+                    <span className="flex-1 truncate">{item.label}</span>
+                    {showPendingBadge && (
+                      <span className="inline-flex min-w-5 items-center justify-center rounded-full bg-red-600 px-1.5 py-0.5 text-[11px] font-semibold leading-none text-white">
+                        {pendingRequestCount > 99 ? "99+" : pendingRequestCount}
+                      </span>
+                    )}
                   </Link>
                 );
               })}

@@ -28,7 +28,7 @@ export interface OpenComplaintItem {
   ticketNumber: string;
   unitNumber: string;
   title: string;
-  severity: "HIGH" | "MEDIUM" | "LOW";
+  severity: "CRITICAL" | "HIGH" | "MEDIUM" | "LOW";
   status: "OPEN" | "IN_PROGRESS";
   createdAt: string;
 }

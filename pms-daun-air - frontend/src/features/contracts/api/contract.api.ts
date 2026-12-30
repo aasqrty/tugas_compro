@@ -69,10 +69,10 @@ export async function createRentalContract(
     if (
       !payload.startDate ||
       !payload.endDate ||
-      new Date(payload.endDate) <= new Date(payload.startDate)
+      new Date(payload.endDate) < new Date(payload.startDate)
     ) {
       throw new Error(
-        "Tanggal selesai harus lebih besar dari tanggal mulai (CK_Contract_Date)."
+        "Tanggal selesai tidak boleh mendahului tanggal mulai (CK_Contract_Date)."
       );
     }
     if (!Number.isFinite(payload.monthlyRent) || payload.monthlyRent <= 0) {
@@ -107,22 +107,29 @@ export async function createRentalContract(
         ? customers.find((c) => c.id === payload.additionalCustomerId)
         : undefined;
 
-    const members = [
-      {
-        customerId: payload.primaryCustomerId,
-        customerName: primaryCust?.fullName ?? "Penghuni Utama",
-        isPrimary: true,
-      },
-      ...(secondaryCust
-        ? [
+    const members =
+      payload.occupants && payload.occupants.length > 0
+        ? payload.occupants.map((occ, idx) => ({
+            customerId: occ.customerId || `cust-new-${Date.now()}-${idx}`,
+            customerName: occ.fullName || `Penghuni ${idx + 1}`,
+            isPrimary: occ.isPrimary ?? idx === 0,
+          }))
+        : [
             {
-              customerId: secondaryCust.id,
-              customerName: secondaryCust.fullName,
-              isPrimary: false,
+              customerId: payload.primaryCustomerId ?? `cust-${Date.now()}`,
+              customerName: primaryCust?.fullName ?? "Penghuni Utama",
+              isPrimary: true,
             },
-          ]
-        : []),
-    ];
+            ...(secondaryCust
+              ? [
+                  {
+                    customerId: secondaryCust.id,
+                    customerName: secondaryCust.fullName,
+                    isPrimary: false,
+                  },
+                ]
+              : []),
+          ];
 
     const created: RentalContractItem = {
       id: `ctr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,

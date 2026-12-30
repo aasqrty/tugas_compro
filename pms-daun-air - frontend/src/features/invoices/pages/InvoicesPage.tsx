@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { FilePlus2, ListPlus, Send } from "lucide-react";
+import { FilePlus2, ListPlus, Printer, Send } from "lucide-react";
 import {
   Card,
   CardContent,
@@ -20,11 +20,13 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { DataTable, type ColumnDef } from "@/components/ui/DataTable";
+import { formatDateID } from "@/lib/date";
 import { formatRupiah } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth-store";
 import { useContracts } from "@/features/contracts/hooks/useContracts";
 import { useInvoiceMutations, useInvoices } from "../hooks/useInvoices";
 import type { InvoiceItem } from "../types/invoice.types";
+import { printInvoicePdf } from "../utils/printInvoicePdf";
 
 export default function InvoicesPage() {
   const activePropertyId = useAuthStore(
@@ -196,8 +198,10 @@ export default function InvoicesPage() {
       header: "Tanggal / Jatuh Tempo",
       render: (row) => (
         <div className="text-xs">
-          <p>Terbit: {row.invoiceDate}</p>
-          <p className="text-muted-foreground">Tempo: {row.dueDate}</p>
+          <p>Terbit: {formatDateID(row.invoiceDate)}</p>
+          <p className="text-muted-foreground">
+            Tempo: {formatDateID(row.dueDate)}
+          </p>
         </div>
       ),
     },
@@ -223,7 +227,7 @@ export default function InvoicesPage() {
       header: "Aksi",
       className: "text-right",
       render: (row) => (
-        <div className="flex justify-end gap-1.5">
+        <div className="flex flex-wrap justify-end gap-1.5">
           <Button
             variant="outline"
             size="sm"
@@ -235,6 +239,15 @@ export default function InvoicesPage() {
           >
             <ListPlus className="mr-1.5 h-3.5 w-3.5" />
             Rincian ({(row.items ?? []).length})
+          </Button>
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => printInvoicePdf(row)}
+            title="Cetak atau simpan invoice sebagai PDF"
+          >
+            <Printer className="mr-1.5 h-3.5 w-3.5" />
+            Cetak PDF
           </Button>
           {row.status === "DRAFT" && (
             <Button
@@ -455,6 +468,19 @@ export default function InvoicesPage() {
                   {addItemMutation.isPending ? "Menambahkan..." : "Tambah Item"}
                 </Button>
               </form>
+            )}
+
+            {activeInvoice && (
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => printInvoicePdf(activeInvoice)}
+                >
+                  <Printer className="mr-1.5 h-4 w-4" />
+                  Cetak / Simpan PDF
+                </Button>
+              </DialogFooter>
             )}
           </div>
         </DialogContent>

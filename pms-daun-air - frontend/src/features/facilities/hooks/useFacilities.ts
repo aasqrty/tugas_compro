@@ -5,6 +5,8 @@ import {
   deleteFacility,
   fetchFacilitiesByProperty,
   fetchFacilityTypes,
+  permanentDeleteFacility,
+  restoreFacility,
   updateFacility,
   updateFacilityCondition,
   type UpdateFacilityPayload,
@@ -76,10 +78,22 @@ export function useFacilityMutations(propertyIdOverride?: string) {
     onSuccess: invalidate,
   });
 
+  const restoreMutation = useMutation({
+    mutationFn: (facilityId: string) => restoreFacility(facilityId),
+    onSuccess: invalidate,
+  });
+
+  const permanentDeleteMutation = useMutation({
+    mutationFn: (facilityId: string) => permanentDeleteFacility(facilityId),
+    onSuccess: invalidate,
+  });
+
   return {
     createMutation,
     updateMutation,
     updateConditionMutation,
     deleteMutation,
+    restoreMutation,
+    permanentDeleteMutation,
   };
 }

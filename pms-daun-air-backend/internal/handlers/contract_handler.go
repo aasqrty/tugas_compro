@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"pms-daun-air-backend/internal/middleware"
 	"pms-daun-air-backend/internal/models"
 
 	"github.com/gofiber/fiber/v3"
@@ -57,21 +58,33 @@ type ContractRow struct {
 	Stay             *StaySummaryRow     `db:"-" json:"stay,omitempty"`
 }
 
+type ContractOccupantRequest struct {
+	CustomerID     FlexInt64 `json:"customerId"`
+	FullName       string    `json:"fullName"`
+	PhoneNumber    string    `json:"phoneNumber"`
+	Phone          string    `json:"phone"`
+	Email          *string   `json:"email"`
+	IdentityType   string    `json:"identityType"`
+	IdentityNumber string    `json:"identityNumber"`
+	IsPrimary      bool      `json:"isPrimary"`
+}
+
 type ContractRequest struct {
-	PropertyID           FlexInt64   `json:"propertyId"`
-	UnitID               FlexInt64   `json:"unitId"`
-	CustomerID           FlexInt64   `json:"customerId"`
-	PrimaryCustomerID    FlexInt64   `json:"primaryCustomerId"`
-	AdditionalCustomerID FlexInt64   `json:"additionalCustomerId"`
-	ContractNumber       string      `json:"contractNumber"`
-	StartDate            string      `json:"startDate"`
-	EndDate              string      `json:"endDate"`
-	RentAmount           FlexFloat64 `json:"rentAmount"`
-	MonthlyRent          FlexFloat64 `json:"monthlyRent"`
-	DepositAmount        FlexFloat64 `json:"depositAmount"`
-	PaymentFrequency     string      `json:"paymentFrequency"`
-	PaymentDueDay        FlexInt     `json:"paymentDueDay"`
-	Status               string      `json:"status"`
+	PropertyID           FlexInt64                 `json:"propertyId"`
+	UnitID               FlexInt64                 `json:"unitId"`
+	CustomerID           FlexInt64                 `json:"customerId"`
+	PrimaryCustomerID    FlexInt64                 `json:"primaryCustomerId"`
+	AdditionalCustomerID FlexInt64                 `json:"additionalCustomerId"`
+	Occupants            []ContractOccupantRequest `json:"occupants"`
+	ContractNumber       string                    `json:"contractNumber"`
+	StartDate            string                    `json:"startDate"`
+	EndDate              string                    `json:"endDate"`
+	RentAmount           FlexFloat64               `json:"rentAmount"`
+	MonthlyRent          FlexFloat64               `json:"monthlyRent"`
+	DepositAmount        FlexFloat64               `json:"depositAmount"`
+	PaymentFrequency     string                    `json:"paymentFrequency"`
+	PaymentDueDay        FlexInt                   `json:"paymentDueDay"`
+	Status               string                    `json:"status"`
 }
 
 type StayCheckInRequest struct {
@@ -82,6 +95,11 @@ type StayCheckInRequest struct {
 
 type StayCheckOutRequest struct {
 	CheckOutDate string `json:"checkOutDate"`
+}
+
+func isVillaPropertyType(typeCode, typeName, propName string) bool {
+	combined := strings.ToUpper(strings.TrimSpace(typeCode + " " + typeName + " " + propName))
+	return strings.Contains(combined, "VILLA") || strings.EqualFold(strings.TrimSpace(typeCode), "VL")
 }
 
 func (h *ContractHandler) hydrateContracts(tenantID int64, items []ContractRow) {
@@ -147,7 +165,18 @@ func (h *ContractHandler) List(c fiber.Ctx) error {
 	search := strings.TrimSpace(c.Query("search", ""))
 
 	var propertyID int64
-	if p := c.Params("id"); p != "" {
+	if middleware.IsStaff(c) {
+		assignedID, ok := middleware.GetAssignedPropertyID(c)
+		if !ok {
+			return models.SendError(c, fiber.StatusForbidden, "UNASSIGNED_PROPERTY", "Akun staff belum ditugaskan ke properti mana pun")
+		}
+		if p := c.Params("id"); p != "" {
+			if paramID, err := strconv.ParseInt(p, 10, 64); err != nil || paramID != assignedID {
+				return models.SendError(c, fiber.StatusForbidden, "FORBIDDEN_PROPERTY", "Anda tidak memiliki akses ke kontrak properti lain")
+			}
+		}
+		propertyID = assignedID
+	} else if p := c.Params("id"); p != "" {
 		propertyID, _ = strconv.ParseInt(p, 10, 64)
 	} else if q := c.Query("propertyId"); q != "" {
 		propertyID, _ = strconv.ParseInt(q, 10, 64)
@@ -160,7 +189,7 @@ func (h *ContractHandler) List(c fiber.Ctx) error {
 		limit = 20
 	}
 	offset := (page - 1) * limit
-	searchPattern := "%" + search + "%"
+	searchPattern := "%" + escapeSQLLike(search) + "%"
 
 	var total int
 	_ = h.DB.Get(&total, `
@@ -218,6 +247,15 @@ func (h *ContractHandler) GetByID(c fiber.Ctx) error {
 		return models.SendError(c, fiber.StatusBadRequest, "INVALID_ID", "ID kontrak tidak valid")
 	}
 
+	var staffPropID int64
+	if middleware.IsStaff(c) {
+		assignedID, ok := middleware.GetAssignedPropertyID(c)
+		if !ok {
+			return models.SendError(c, fiber.StatusForbidden, "UNASSIGNED_PROPERTY", "Akun staff belum ditugaskan ke properti mana pun")
+		}
+		staffPropID = assignedID
+	}
+
 	var item ContractRow
 	err = h.DB.Get(&item, `
 		SELECT rc.ContractId, rc.TenantId, rc.PropertyId, p.PropertyName,
@@ -232,7 +270,8 @@ func (h *ContractHandler) GetByID(c fiber.Ctx) error {
 		LEFT JOIN dbo.ContractCustomer cc ON rc.ContractId = cc.ContractId AND cc.IsPrimary = 1
 		LEFT JOIN dbo.Customer cust ON cc.CustomerId = cust.CustomerId
 		WHERE rc.ContractId = @p1 AND rc.TenantId = @p2
-	`, id, tenantID)
+		  AND (@p3 = 0 OR rc.PropertyId = @p3)
+	`, id, tenantID, staffPropID)
 	if err != nil {
 		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Kontrak tidak ditemukan")
 	}
@@ -252,15 +291,6 @@ func (h *ContractHandler) Create(c fiber.Ctx) error {
 	}
 
 	unitID := int64(req.UnitID)
-	customerID := int64(req.CustomerID)
-	if customerID == 0 {
-		customerID = int64(req.PrimaryCustomerID)
-	}
-	additionalID := int64(req.AdditionalCustomerID)
-	if additionalID == customerID {
-		additionalID = 0
-	}
-
 	startDate := strings.TrimSpace(req.StartDate)
 	endDate := strings.TrimSpace(req.EndDate)
 	if len(startDate) >= 10 {
@@ -270,32 +300,67 @@ func (h *ContractHandler) Create(c fiber.Ctx) error {
 		endDate = endDate[:10]
 	}
 
-	if unitID == 0 || customerID == 0 || startDate == "" || endDate == "" {
-		return models.SendError(c, fiber.StatusUnprocessableEntity, "VALIDATION_ERROR", "Unit, pelanggan, tanggal mulai, dan tanggal selesai wajib diisi")
+	if unitID == 0 || startDate == "" || endDate == "" {
+		return models.SendError(c, fiber.StatusUnprocessableEntity, "VALIDATION_ERROR", "Unit, tanggal mulai, dan tanggal selesai wajib diisi")
 	}
 	if endDate < startDate {
-		return models.SendError(c, fiber.StatusUnprocessableEntity, "VALIDATION_ERROR", "Tanggal selesai tidak boleh mendahului tanggal mulai (CK_Contract_Date)")
+		return models.SendError(c, fiber.StatusUnprocessableEntity, "VALIDATION_ERROR", "Tanggal selesai tidak boleh mendahului tanggal mulai")
 	}
 
-	// Ambil PropertyId, UnitCode & BaseRent langsung dari Unit agar selalu konsisten
+	// Ambil info Unit + Tipe Properti untuk validasi periode & isolasi properti
 	var unitInfo struct {
-		PropertyID int64   `db:"PropertyId"`
-		UnitCode   string  `db:"UnitCode"`
-		BaseRent   float64 `db:"BaseRent"`
+		PropertyID       int64   `db:"PropertyId"`
+		PropertyName     string  `db:"PropertyName"`
+		PropertyDeleted  bool    `db:"PropertyDeleted"`
+		BuildingDeleted  bool    `db:"BuildingDeleted"`
+		PropertyTypeCode string  `db:"PropertyTypeCode"`
+		PropertyTypeName string  `db:"PropertyTypeName"`
+		UnitCode         string  `db:"UnitCode"`
+		UnitStatus       string  `db:"UnitStatus"`
+		BaseRent         float64 `db:"BaseRent"`
 	}
-	if err := h.DB.Get(&unitInfo, `SELECT PropertyId, UnitCode, BaseRent FROM dbo.Unit WHERE UnitId = @p1 AND TenantId = @p2 AND IsDeleted = 0`, unitID, tenantID); err != nil {
+	if err := h.DB.Get(&unitInfo, `
+		SELECT u.PropertyId, p.PropertyName,
+		       p.IsDeleted AS PropertyDeleted,
+		       CAST(CASE WHEN b.IsDeleted = 1 THEN 1 ELSE 0 END AS BIT) AS BuildingDeleted,
+		       COALESCE(pt.PropertyTypeCode, '') AS PropertyTypeCode,
+		       COALESCE(pt.PropertyTypeName, '') AS PropertyTypeName,
+		       u.UnitCode, u.Status AS UnitStatus, u.BaseRent
+		FROM dbo.Unit u
+		INNER JOIN dbo.Property p ON u.PropertyId = p.PropertyId
+		LEFT JOIN dbo.Building b ON u.BuildingId = b.BuildingId
+		LEFT JOIN dbo.PropertyType pt ON p.PropertyTypeId = pt.PropertyTypeId
+		WHERE u.UnitId = @p1 AND u.TenantId = @p2 AND u.IsDeleted = 0
+	`, unitID, tenantID); err != nil {
 		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Unit tidak ditemukan")
 	}
-
-	var primaryCustomerName string
-	if err := h.DB.Get(&primaryCustomerName, `SELECT FullName FROM dbo.Customer WHERE CustomerId = @p1 AND TenantId = @p2 AND IsDeleted = 0`, customerID, tenantID); err != nil {
-		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Pelanggan tidak ditemukan")
+	if unitInfo.PropertyDeleted || unitInfo.BuildingDeleted {
+		return models.SendError(c, fiber.StatusUnprocessableEntity, "UNIT_PARENT_DELETED", "Unit berada pada properti atau gedung yang sedang berada di Tempat Sampah")
 	}
 
-	var additionalCustomerName string
-	if additionalID > 0 {
-		if err := h.DB.Get(&additionalCustomerName, `SELECT FullName FROM dbo.Customer WHERE CustomerId = @p1 AND TenantId = @p2 AND IsDeleted = 0`, additionalID, tenantID); err != nil {
-			additionalID = 0
+	if middleware.IsStaff(c) {
+		assignedID, ok := middleware.GetAssignedPropertyID(c)
+		if !ok || unitInfo.PropertyID != assignedID {
+			return models.SendError(c, fiber.StatusForbidden, "FORBIDDEN_PROPERTY", "Anda hanya dapat membuat kontrak pada properti yang ditugaskan")
+		}
+	}
+
+	// Validasi periode kontrak berdasarkan tipe properti
+	isVilla := isVillaPropertyType(unitInfo.PropertyTypeCode, unitInfo.PropertyTypeName, unitInfo.PropertyName)
+	freq := strings.TrimSpace(strings.ToUpper(req.PaymentFrequency))
+	if isVilla {
+		if freq == "" {
+			freq = "DAILY"
+		}
+		if freq != "DAILY" {
+			return models.SendError(c, fiber.StatusUnprocessableEntity, "INVALID_PERIOD", "Properti tipe Villa hanya mendukung periode kontrak Harian (DAILY)")
+		}
+	} else {
+		if freq == "" {
+			freq = "MONTHLY"
+		}
+		if freq != "MONTHLY" && freq != "YEARLY" {
+			return models.SendError(c, fiber.StatusUnprocessableEntity, "INVALID_PERIOD", "Properti tipe Guest House / Kos hanya mendukung periode kontrak Bulanan (MONTHLY) atau Tahunan (YEARLY)")
 		}
 	}
 
@@ -311,10 +376,6 @@ func (h *ContractHandler) Create(c fiber.Ctx) error {
 		depositAmount = 0
 	}
 
-	freq := strings.TrimSpace(strings.ToUpper(req.PaymentFrequency))
-	if freq == "" {
-		freq = "MONTHLY"
-	}
 	dueDay := int(req.PaymentDueDay)
 	if dueDay < 1 || dueDay > 28 {
 		dueDay = 5
@@ -322,6 +383,14 @@ func (h *ContractHandler) Create(c fiber.Ctx) error {
 	status := strings.TrimSpace(strings.ToUpper(req.Status))
 	if status == "" {
 		status = "ACTIVE"
+	}
+	if status == "ACTIVE" {
+		if strings.EqualFold(unitInfo.UnitStatus, "OCCUPIED") {
+			return models.SendError(c, fiber.StatusConflict, "CONTRACT_CONFLICT", "Kamar sedang dihuni oleh kontrak aktif lain. Selesaikan Check-Out atau akhiri kontrak sebelumnya terlebih dahulu.")
+		}
+		if strings.EqualFold(unitInfo.UnitStatus, "MAINTENANCE") {
+			return models.SendError(c, fiber.StatusUnprocessableEntity, "UNIT_UNAVAILABLE", "Kamar sedang dalam pemeliharaan (Maintenance) dan belum dapat disewakan.")
+		}
 	}
 
 	contractNumber := strings.TrimSpace(req.ContractNumber)
@@ -336,6 +405,108 @@ func (h *ContractHandler) Create(c fiber.Ctx) error {
 		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal memulai transaksi")
 	}
 	defer tx.Rollback()
+
+	// Resolusi daftar penghuni (mendukung array dinamis `occupants` maupun legacy primary/additional)
+	type resolvedOccupant struct {
+		CustomerID int64
+		FullName   string
+		IsPrimary  bool
+	}
+	var resolvedOccupants []resolvedOccupant
+	seenCustomerIDs := make(map[int64]bool)
+
+	var maxCustSeq int64
+	_ = tx.Get(&maxCustSeq, `SELECT COALESCE(MAX(CustomerId), 0) FROM dbo.Customer WHERE TenantId = @p1`, tenantID)
+
+	if len(req.Occupants) > 0 {
+		for idx, occ := range req.Occupants {
+			cid := int64(occ.CustomerID)
+			var fullName string
+
+			if cid > 0 {
+				if err := tx.Get(&fullName, `
+					SELECT FullName FROM dbo.Customer
+					WHERE CustomerId = @p1 AND TenantId = @p2 AND IsDeleted = 0
+				`, cid, tenantID); err != nil {
+					return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", fmt.Sprintf("Data penghuni ke-%d tidak ditemukan", idx+1))
+				}
+			} else {
+				fullName = strings.TrimSpace(occ.FullName)
+				phone := strings.TrimSpace(occ.PhoneNumber)
+				if phone == "" {
+					phone = strings.TrimSpace(occ.Phone)
+				}
+				idType := strings.TrimSpace(strings.ToUpper(occ.IdentityType))
+				if idType == "" {
+					idType = "KTP"
+				}
+				idNumber := strings.TrimSpace(occ.IdentityNumber)
+
+				if fullName == "" || phone == "" || idNumber == "" {
+					return models.SendError(c, fiber.StatusUnprocessableEntity, "VALIDATION_ERROR",
+						fmt.Sprintf("Penghuni ke-%d: Nama lengkap, nomor telepon, dan nomor identitas wajib diisi", idx+1))
+				}
+
+				maxCustSeq++
+				custCode := fmt.Sprintf("CUST-%04d", maxCustSeq)
+				err = tx.Get(&cid, `
+					INSERT INTO dbo.Customer (TenantId, CustomerCode, FullName, IdentityType, IdentityNumber, Email, Phone, CustomerType, Status, IsDeleted, CreatedBy)
+					OUTPUT INSERTED.CustomerId
+					VALUES (@p1, @p2, @p3, @p4, @p5, @p6, @p7, 'INDIVIDUAL', 'ACTIVE', 0, @p8)
+				`, tenantID, custCode, fullName, idType, idNumber, occ.Email, phone, userID)
+				if err != nil {
+					log.Println("SQL ERROR Contract.CreateInlineCustomer:", err)
+					return models.SendError(c, fiber.StatusConflict, "CONFLICT",
+						fmt.Sprintf("Gagal menyimpan penghuni ke-%d (nomor identitas mungkin sudah terdaftar)", idx+1))
+				}
+			}
+
+			if seenCustomerIDs[cid] {
+				continue
+			}
+			seenCustomerIDs[cid] = true
+			resolvedOccupants = append(resolvedOccupants, resolvedOccupant{
+				CustomerID: cid,
+				FullName:   fullName,
+				IsPrimary:  idx == 0,
+			})
+		}
+	} else {
+		customerID := int64(req.CustomerID)
+		if customerID == 0 {
+			customerID = int64(req.PrimaryCustomerID)
+		}
+		if customerID == 0 {
+			return models.SendError(c, fiber.StatusUnprocessableEntity, "VALIDATION_ERROR", "Minimal 1 penghuni wajib diisi")
+		}
+
+		var primaryName string
+		if err := tx.Get(&primaryName, `SELECT FullName FROM dbo.Customer WHERE CustomerId = @p1 AND TenantId = @p2 AND IsDeleted = 0`, customerID, tenantID); err != nil {
+			return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Pelanggan utama tidak ditemukan")
+		}
+		resolvedOccupants = append(resolvedOccupants, resolvedOccupant{
+			CustomerID: customerID,
+			FullName:   primaryName,
+			IsPrimary:  true,
+		})
+		seenCustomerIDs[customerID] = true
+
+		additionalID := int64(req.AdditionalCustomerID)
+		if additionalID > 0 && !seenCustomerIDs[additionalID] {
+			var addName string
+			if err := tx.Get(&addName, `SELECT FullName FROM dbo.Customer WHERE CustomerId = @p1 AND TenantId = @p2 AND IsDeleted = 0`, additionalID, tenantID); err == nil {
+				resolvedOccupants = append(resolvedOccupants, resolvedOccupant{
+					CustomerID: additionalID,
+					FullName:   addName,
+					IsPrimary:  false,
+				})
+			}
+		}
+	}
+
+	if len(resolvedOccupants) == 0 {
+		return models.SendError(c, fiber.StatusUnprocessableEntity, "VALIDATION_ERROR", "Minimal 1 penghuni wajib diisi")
+	}
 
 	var contractID int64
 	err = tx.Get(&contractID, `
@@ -354,40 +525,28 @@ func (h *ContractHandler) Create(c fiber.Ctx) error {
 		return models.SendError(c, fiber.StatusConflict, "CONTRACT_CONFLICT", "Gagal membuat kontrak (unit mungkin sudah memiliki kontrak aktif pada rentang tanggal tersebut)")
 	}
 
-	_, err = tx.Exec(`
-		INSERT INTO dbo.ContractCustomer (ContractId, CustomerId, TenantId, IsPrimary, JoinedDate)
-		VALUES (@p1, @p2, @p3, 1, @p4)
-	`, contractID, customerID, tenantID, startDate)
-	if err != nil {
-		log.Println("SQL ERROR ContractCustomer.Create:", err)
-		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal menautkan pelanggan ke kontrak")
-	}
-
-	members := []ContractMemberRow{
-		{
-			ContractID:   contractID,
-			CustomerID:   StringID(customerID),
-			CustomerName: primaryCustomerName,
-			IsPrimary:    true,
-		},
-	}
-
-	if additionalID > 0 {
+	members := make([]ContractMemberRow, 0, len(resolvedOccupants))
+	for _, occ := range resolvedOccupants {
+		isPrimaryBit := 0
+		if occ.IsPrimary {
+			isPrimaryBit = 1
+		}
 		if _, err := tx.Exec(`
 			INSERT INTO dbo.ContractCustomer (ContractId, CustomerId, TenantId, IsPrimary, JoinedDate)
-			VALUES (@p1, @p2, @p3, 0, @p4)
-		`, contractID, additionalID, tenantID, startDate); err == nil {
-			members = append(members, ContractMemberRow{
-				ContractID:   contractID,
-				CustomerID:   StringID(additionalID),
-				CustomerName: additionalCustomerName,
-				IsPrimary:    false,
-			})
-		} else {
-			log.Println("SQL ERROR ContractCustomer.CreateAdditional:", err)
+			VALUES (@p1, @p2, @p3, @p4, @p5)
+		`, contractID, occ.CustomerID, tenantID, isPrimaryBit, startDate); err != nil {
+			log.Println("SQL ERROR ContractCustomer.Create:", err)
+			return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal menautkan penghuni ke kontrak")
 		}
+		members = append(members, ContractMemberRow{
+			ContractID:   contractID,
+			CustomerID:   StringID(occ.CustomerID),
+			CustomerName: occ.FullName,
+			IsPrimary:    occ.IsPrimary,
+		})
 	}
 
+	primaryOcc := resolvedOccupants[0]
 	var staySummary *StaySummaryRow
 	if status == "ACTIVE" {
 		_, err = tx.Exec(`
@@ -405,7 +564,7 @@ func (h *ContractHandler) Create(c fiber.Ctx) error {
 			INSERT INTO dbo.Stay (TenantId, ContractId, CustomerId, UnitId, CheckInDate, CreatedBy)
 			OUTPUT INSERTED.StayId
 			VALUES (@p1, @p2, @p3, @p4, @p5, @p6)
-		`, tenantID, contractID, customerID, unitID, startDate, userID)
+		`, tenantID, contractID, primaryOcc.CustomerID, unitID, startDate, userID)
 		if err != nil {
 			log.Println("SQL ERROR Stay.Create:", err)
 			return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal mencatat status hunian (Stay)")
@@ -413,8 +572,8 @@ func (h *ContractHandler) Create(c fiber.Ctx) error {
 		staySummary = &StaySummaryRow{
 			StayID:       StringID(stayID),
 			ContractID:   StringID(contractID),
-			CustomerID:   StringID(customerID),
-			CustomerName: primaryCustomerName,
+			CustomerID:   StringID(primaryOcc.CustomerID),
+			CustomerName: primaryOcc.FullName,
 			CheckInDate:  startDate,
 			StayStatus:   "ACTIVE",
 		}
@@ -424,12 +583,24 @@ func (h *ContractHandler) Create(c fiber.Ctx) error {
 		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal menyimpan transaksi kontrak")
 	}
 
+	LogAudit(h.DB, tenantID, &userID, "RentalContract", &contractID, "CREATE", nil, fiber.Map{
+		"contractNumber":   contractNumber,
+		"propertyId":       unitInfo.PropertyID,
+		"unitId":           unitID,
+		"startDate":        startDate,
+		"endDate":          endDate,
+		"rentAmount":       rentAmount,
+		"depositAmount":    depositAmount,
+		"paymentFrequency": freq,
+		"status":           status,
+	}, c.IP())
+
 	return models.SendSuccess(c, fiber.StatusCreated, "Kontrak sewa berhasil dibuat", fiber.Map{
 		"id":               strconv.FormatInt(contractID, 10),
 		"propertyId":       strconv.FormatInt(unitInfo.PropertyID, 10),
 		"unitId":           strconv.FormatInt(unitID, 10),
 		"unitCode":         unitInfo.UnitCode,
-		"customerId":       strconv.FormatInt(customerID, 10),
+		"customerId":       strconv.FormatInt(primaryOcc.CustomerID, 10),
 		"contractNumber":   contractNumber,
 		"startDate":        startDate,
 		"endDate":          endDate,
@@ -468,9 +639,19 @@ func (h *ContractHandler) CheckInStay(c fiber.Ctx) error {
 		return models.SendError(c, fiber.StatusUnprocessableEntity, "VALIDATION_ERROR", "ID kontrak dan penghuni (customerId) wajib diisi")
 	}
 
-	var unitID int64
-	if err := h.DB.Get(&unitID, `SELECT UnitId FROM dbo.RentalContract WHERE ContractId = @p1 AND TenantId = @p2`, contractID, tenantID); err != nil {
+	var contractMeta struct {
+		UnitID     int64 `db:"UnitId"`
+		PropertyID int64 `db:"PropertyId"`
+	}
+	if err := h.DB.Get(&contractMeta, `SELECT UnitId, PropertyId FROM dbo.RentalContract WHERE ContractId = @p1 AND TenantId = @p2`, contractID, tenantID); err != nil {
 		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Kontrak sewa tidak ditemukan")
+	}
+
+	if middleware.IsStaff(c) {
+		assignedID, ok := middleware.GetAssignedPropertyID(c)
+		if !ok || contractMeta.PropertyID != assignedID {
+			return models.SendError(c, fiber.StatusForbidden, "FORBIDDEN_PROPERTY", "Anda tidak memiliki akses ke properti kontrak ini")
+		}
 	}
 
 	var memberExists int
@@ -509,7 +690,7 @@ func (h *ContractHandler) CheckInStay(c fiber.Ctx) error {
 			INSERT INTO dbo.Stay (TenantId, ContractId, CustomerId, UnitId, CheckInDate, Status, CreatedBy)
 			OUTPUT INSERTED.StayId
 			VALUES (@p1, @p2, @p3, @p4, @p5, 'ACTIVE', @p6)
-		`, tenantID, contractID, customerID, unitID, checkInDate, userID)
+		`, tenantID, contractID, customerID, contractMeta.UnitID, checkInDate, userID)
 		if err != nil {
 			log.Println("SQL ERROR Stay.CheckInInsert:", err)
 			return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal mencatat Check-In masa inap")
@@ -520,7 +701,7 @@ func (h *ContractHandler) CheckInStay(c fiber.Ctx) error {
 		UPDATE dbo.Unit
 		SET Status = 'OCCUPIED', ModifiedDate = SYSDATETIME(), ModifiedBy = @p1
 		WHERE UnitId = @p2 AND TenantId = @p3
-	`, userID, unitID, tenantID)
+	`, userID, contractMeta.UnitID, tenantID)
 
 	_, _ = tx.Exec(`
 		UPDATE dbo.RentalContract
@@ -565,29 +746,38 @@ func (h *ContractHandler) CheckOutStay(c fiber.Ctx) error {
 	var stayInfo struct {
 		StayID      int64  `db:"StayId"`
 		ContractID  int64  `db:"ContractId"`
+		PropertyID  int64  `db:"PropertyId"`
 		UnitID      int64  `db:"UnitId"`
 		CheckInDate string `db:"CheckInDate"`
 	}
 	err = h.DB.Get(&stayInfo, `
-		SELECT StayId, ContractId, UnitId, CONVERT(VARCHAR(10), CheckInDate, 23) AS CheckInDate
-		FROM dbo.Stay
-		WHERE StayId = @p1 AND TenantId = @p2
+		SELECT s.StayId, s.ContractId, rc.PropertyId, s.UnitId, CONVERT(VARCHAR(10), s.CheckInDate, 23) AS CheckInDate
+		FROM dbo.Stay s
+		INNER JOIN dbo.RentalContract rc ON s.ContractId = rc.ContractId
+		WHERE s.StayId = @p1 AND s.TenantId = @p2
 	`, id, tenantID)
 	if err != nil {
-		// Fallback jika ID yang dikirim adalah ContractId
 		err = h.DB.Get(&stayInfo, `
-			SELECT TOP 1 StayId, ContractId, UnitId, CONVERT(VARCHAR(10), CheckInDate, 23) AS CheckInDate
-			FROM dbo.Stay
-			WHERE ContractId = @p1 AND TenantId = @p2 AND CheckOutDate IS NULL
-			ORDER BY StayId DESC
+			SELECT TOP 1 s.StayId, s.ContractId, rc.PropertyId, s.UnitId, CONVERT(VARCHAR(10), s.CheckInDate, 23) AS CheckInDate
+			FROM dbo.Stay s
+			INNER JOIN dbo.RentalContract rc ON s.ContractId = rc.ContractId
+			WHERE s.ContractId = @p1 AND s.TenantId = @p2 AND s.CheckOutDate IS NULL
+			ORDER BY s.StayId DESC
 		`, id, tenantID)
 		if err != nil {
 			return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Data masa inap (Stay) tidak ditemukan")
 		}
 	}
 
+	if middleware.IsStaff(c) {
+		assignedID, ok := middleware.GetAssignedPropertyID(c)
+		if !ok || stayInfo.PropertyID != assignedID {
+			return models.SendError(c, fiber.StatusForbidden, "FORBIDDEN_PROPERTY", "Anda tidak memiliki akses ke properti ini")
+		}
+	}
+
 	if checkOutDate < stayInfo.CheckInDate {
-		return models.SendError(c, fiber.StatusUnprocessableEntity, "VALIDATION_ERROR", "Tanggal keluar tidak boleh mendahului tanggal masuk (CK_Stay_Date)")
+		return models.SendError(c, fiber.StatusUnprocessableEntity, "VALIDATION_ERROR", "Tanggal keluar tidak boleh mendahului tanggal masuk")
 	}
 
 	tx, err := h.DB.Beginx()
@@ -647,10 +837,18 @@ func (h *ContractHandler) Terminate(c fiber.Ctx) error {
 		return models.SendError(c, fiber.StatusBadRequest, "INVALID_ID", "ID kontrak tidak valid")
 	}
 
-	var unitID int64
-	if err := h.DB.Get(&unitID, `SELECT UnitId FROM dbo.RentalContract WHERE ContractId = @p1 AND TenantId = @p2`, id, tenantID); err != nil {
+	if middleware.IsStaff(c) {
+		return models.SendError(c, fiber.StatusForbidden, "FORBIDDEN", "Kontrak yang sudah disetujui tidak dapat dihapus/diakhiri oleh staff")
+	}
+
+	var contractMeta struct {
+		UnitID int64  `db:"UnitId"`
+		Status string `db:"Status"`
+	}
+	if err := h.DB.Get(&contractMeta, `SELECT UnitId, Status FROM dbo.RentalContract WHERE ContractId = @p1 AND TenantId = @p2`, id, tenantID); err != nil {
 		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Kontrak tidak ditemukan")
 	}
+	unitID := contractMeta.UnitID
 
 	tx, err := h.DB.Beginx()
 	if err != nil {
@@ -668,21 +866,38 @@ func (h *ContractHandler) Terminate(c fiber.Ctx) error {
 		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal mengakhiri kontrak")
 	}
 
-	_, _ = tx.Exec(`
+	if _, err = tx.Exec(`
 		UPDATE dbo.Stay
-		SET CheckOutDate = SYSDATETIME(), ModifiedDate = SYSDATETIME(), ModifiedBy = @p1
+		SET CheckOutDate = CASE WHEN CheckInDate > SYSDATETIME() THEN CheckInDate ELSE SYSDATETIME() END,
+		    Status = 'CHECKED_OUT',
+		    ModifiedDate = SYSDATETIME(),
+		    ModifiedBy = @p1
 		WHERE ContractId = @p2 AND TenantId = @p3 AND CheckOutDate IS NULL
-	`, userID, id, tenantID)
+	`, userID, id, tenantID); err != nil {
+		log.Println("SQL ERROR Contract.Terminate Stay:", err)
+		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal memperbarui status masa inap kontrak")
+	}
 
-	_, _ = tx.Exec(`
+	if _, err = tx.Exec(`
 		UPDATE dbo.Unit
 		SET Status = 'AVAILABLE', ModifiedDate = SYSDATETIME(), ModifiedBy = @p1
 		WHERE UnitId = @p2 AND TenantId = @p3
-	`, userID, unitID, tenantID)
+	`, userID, unitID, tenantID); err != nil {
+		log.Println("SQL ERROR Contract.Terminate Unit:", err)
+		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal mengembalikan status ketersediaan unit")
+	}
 
 	if err := tx.Commit(); err != nil {
 		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal menyimpan perubahan kontrak")
 	}
+
+	LogAudit(h.DB, tenantID, &userID, "RentalContract", &id, "TERMINATE", fiber.Map{
+		"unitId": unitID,
+		"status": contractMeta.Status,
+	}, fiber.Map{
+		"unitId": unitID,
+		"status": "TERMINATED",
+	}, c.IP())
 
 	return models.SendSuccess(c, fiber.StatusOK, "Kontrak berhasil diakhiri dan unit kembali tersedia", fiber.Map{"id": id, "status": "TERMINATED"}, nil)
 }
