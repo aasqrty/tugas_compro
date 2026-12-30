@@ -117,6 +117,10 @@ export function usePropertyMutations(propertyIdOverride?: string) {
 
   const invalidateProperties = () => {
     queryClient.invalidateQueries({ queryKey: ["properties"] });
+    queryClient.invalidateQueries({ queryKey: ["property-options"] });
+    queryClient.invalidateQueries({ queryKey: ["buildings"] });
+    queryClient.invalidateQueries({ queryKey: ["units"] });
+    queryClient.invalidateQueries({ queryKey: ["facilities"] });
     queryClient.invalidateQueries({ queryKey: ["dashboard-summary"] });
     queryClient.invalidateQueries({ queryKey: ["staff-accounts"] });
   };

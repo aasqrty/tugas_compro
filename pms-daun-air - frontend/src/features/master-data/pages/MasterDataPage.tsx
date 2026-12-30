@@ -446,7 +446,7 @@ export default function MasterDataPage() {
               Nonaktifkan {deactivatingItem?.typeName || deactivatingItem?.name}?
             </AlertDialogTitle>
             <AlertDialogDescription>
-              Status akan diubah menjadi tidak aktif (`IsActive = 0`). Data
+              Status referensi ini akan diubah menjadi tidak aktif. Data
               riwayat yang sudah menggunakan referensi ini tetap terjaga.
             </AlertDialogDescription>
           </AlertDialogHeader>

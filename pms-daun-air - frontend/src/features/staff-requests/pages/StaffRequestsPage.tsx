@@ -143,6 +143,7 @@ export default function StaffRequestsPage() {
     queryClient.invalidateQueries({ queryKey: ["units"] });
     queryClient.invalidateQueries({ queryKey: ["unit-detail"] });
     queryClient.invalidateQueries({ queryKey: ["dashboard-summary"] });
+    queryClient.invalidateQueries({ queryKey: ["notifications"] });
   };
 
   const reviewMutation = useMutation({
@@ -162,6 +163,7 @@ export default function StaffRequestsPage() {
     mutationFn: (id: string) => deleteStaffRequest(id),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["staff-requests"] });
+      queryClient.invalidateQueries({ queryKey: ["notifications"] });
     },
   });
 

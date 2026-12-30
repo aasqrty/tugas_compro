@@ -160,7 +160,7 @@ export default function CustomersPage() {
         <div>
           <p>{row.phone}</p>
           <p className="max-w-44 truncate text-xs text-muted-foreground">
-            {row.address}
+            {row.address || "-"}
           </p>
         </div>
       ),

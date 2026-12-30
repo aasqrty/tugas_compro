@@ -179,7 +179,7 @@ export function UnitFormDialog({
             </div>
           )}
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label htmlFor="buildingId">Gedung / Blok (Opsional)</Label>
               <select
@@ -228,7 +228,7 @@ export function UnitFormDialog({
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div className="space-y-1.5">
               <Label htmlFor="unitCode">Kode Unit</Label>
               <Input
@@ -272,7 +272,7 @@ export function UnitFormDialog({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label htmlFor="baseRent">Base Rent / Bulan (Rp)</Label>
               <Input

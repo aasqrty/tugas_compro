@@ -94,7 +94,7 @@ export function CustomerFormDialog({
               {submitError}
             </div>
           )}
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div className="space-y-1">
               <Label htmlFor="customerCode">Kode Customer</Label>
               <Input
@@ -109,7 +109,7 @@ export function CustomerFormDialog({
               )}
             </div>
 
-            <div className="col-span-2 space-y-1">
+            <div className="space-y-1 sm:col-span-2">
               <Label htmlFor="fullName">Nama Lengkap</Label>
               <Input id="fullName" {...register("fullName")} />
               {errors.fullName && (
@@ -120,7 +120,7 @@ export function CustomerFormDialog({
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
             <div className="space-y-1">
               <Label htmlFor="identityType">Jenis Identitas</Label>
               <select
@@ -133,7 +133,7 @@ export function CustomerFormDialog({
               </select>
             </div>
 
-            <div className="col-span-2 space-y-1">
+            <div className="space-y-1 sm:col-span-2">
               <Label htmlFor="identityNumber">Nomor Identitas (NIK)</Label>
               <Input id="identityNumber" {...register("identityNumber")} />
               {errors.identityNumber && (
@@ -144,7 +144,7 @@ export function CustomerFormDialog({
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1">
               <Label htmlFor="phone">No. Telepon</Label>
               <Input id="phone" {...register("phone")} />
@@ -180,7 +180,7 @@ export function CustomerFormDialog({
             <p className="text-xs font-semibold">
               Kontak Darurat (Prioritas #1)
             </p>
-            <div className="grid grid-cols-3 gap-2">
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
               <Input
                 placeholder="Nama Kontak"
                 {...register("emergencyContactName")}

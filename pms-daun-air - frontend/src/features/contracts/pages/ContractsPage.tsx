@@ -214,16 +214,17 @@ export default function ContractsPage() {
     (!isStaff && isPropertiesLoading) ||
     contractQueries.some((q) => q.isLoading);
 
+  const assignedPropertyName = user?.assignedPropertyName ?? null;
   const propertyMap = useMemo(() => {
     const map: Record<string, string> = {};
     for (const p of properties) {
       map[p.id] = p.name;
     }
-    if (isStaff && user?.assignedPropertyName) {
-      map[assignedPropertyId] = user.assignedPropertyName;
+    if (isStaff && assignedPropertyName) {
+      map[assignedPropertyId] = assignedPropertyName;
     }
     return map;
-  }, [properties, isStaff, assignedPropertyId, user?.assignedPropertyName]);
+  }, [properties, isStaff, assignedPropertyId, assignedPropertyName]);
 
   const allContracts = useMemo(() => {
     const combined: RentalContractItem[] = [];

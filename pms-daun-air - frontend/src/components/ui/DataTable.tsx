@@ -106,12 +106,14 @@ export function DataTable<T>({
               {columns.map((col) => (
                 <div
                   key={col.key}
-                  className="flex items-center justify-between gap-2 text-sm"
+                  className="flex flex-wrap items-start justify-between gap-2 text-sm"
                 >
-                  <span className="text-xs font-medium text-muted-foreground">
+                  <span className="shrink-0 text-xs font-medium text-muted-foreground">
                     {col.header}
                   </span>
-                  <div className="font-medium">{col.render(row)}</div>
+                  <div className="min-w-0 max-w-full font-medium wrap-break-word">
+                    {col.render(row)}
+                  </div>
                 </div>
               ))}
             </div>

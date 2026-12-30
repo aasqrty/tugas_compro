@@ -108,6 +108,8 @@ function PropertyFormBody({
     }
 
     const chosenType = typeOptions.find((t) => t.id === selectedTypeId);
+    const numericTypeId =
+      chosenType?.id && /^\d+$/.test(chosenType.id) ? chosenType.id : undefined;
 
     try {
       setFormError(null);
@@ -116,7 +118,7 @@ function PropertyFormBody({
           id: editingProperty.id,
           propertyCode: cleanCode,
           name: cleanName,
-          propertyTypeId: chosenType?.id,
+          propertyTypeId: numericTypeId,
           propertyTypeName:
             chosenType?.typeName ?? editingProperty.propertyTypeName,
           city: cleanCity,
@@ -128,7 +130,7 @@ function PropertyFormBody({
         const createPayload: CreatePropertyPayload = {
           propertyCode: cleanCode,
           name: cleanName,
-          propertyTypeId: chosenType?.id,
+          propertyTypeId: numericTypeId,
           propertyTypeName: chosenType?.typeName,
           city: cleanCity,
           totalFloors: Math.floor(parsedFloors),

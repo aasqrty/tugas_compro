@@ -26,6 +26,40 @@ const ERROR_CODE_MESSAGES: Record<string, string> = {
         "Data lokasi yang dipilih tidak sesuai dengan properti atau gedung induknya. Silakan pilih ulang.",
     FK_CONSTRAINT:
         "Data tidak dapat dihapus permanen karena masih terhubung dengan data transaksi lain.",
+    ACCOUNT_INACTIVE:
+        "Akun Anda telah dinonaktifkan. Silakan hubungi Administrator.",
+    UNASSIGNED_PROPERTY:
+        "Akun staff belum ditugaskan ke properti aktif mana pun. Hubungi Administrator.",
+    PROPERTY_TRASHED:
+        "Properti penugasan Anda sedang berada di Tempat Sampah. Hubungi Administrator.",
+    PROPERTY_DELETED:
+        "Properti penugasan Anda tidak lagi tersedia. Hubungi Administrator.",
+    PROPERTY_HAS_OCCUPIED_UNIT:
+        "Properti tidak dapat dipindahkan ke Tempat Sampah karena masih memiliki kamar yang sedang dihuni atau kontrak aktif.",
+    CUSTOMER_HAS_ACTIVE_CONTRACT:
+        "Penghuni tidak dapat dihapus karena masih terikat pada kontrak sewa aktif.",
+    UNIT_PARENT_DELETED:
+        "Kamar berada pada properti atau gedung yang sedang berada di Tempat Sampah.",
+    UNIT_UNAVAILABLE:
+        "Kamar sedang tidak tersedia untuk disewakan.",
+    PARENT_PROPERTY_DELETED:
+        "Data tidak dapat dipulihkan karena properti induknya masih berada di Tempat Sampah.",
+    PARENT_BUILDING_DELETED:
+        "Data tidak dapat dipulihkan karena gedung induknya masih berada di Tempat Sampah.",
+    PARENT_UNIT_DELETED:
+        "Fasilitas tidak dapat dipulihkan karena kamar induknya masih berada di Tempat Sampah.",
+    HAS_CHILDREN:
+        "Data tidak dapat dihapus permanen karena masih memiliki data turunan di dalamnya.",
+    HAS_HISTORY:
+        "Data tidak dapat dihapus permanen karena sudah memiliki riwayat operasional atau transaksi.",
+    NOT_IN_TRASH:
+        "Pindahkan data ke Tempat Sampah terlebih dahulu sebelum menghapus permanen.",
+    OVERPAYMENT:
+        "Nominal pembayaran melebihi sisa tagihan.",
+    FILE_TOO_LARGE:
+        "Ukuran gambar melebihi batas maksimal 5 MB.",
+    INVALID_FILE_TYPE:
+        "Format gambar tidak didukung. Gunakan file JPG, PNG, atau WEBP yang valid.",
 };
 
 function fallbackByStatus(status?: number): string {
@@ -68,7 +102,13 @@ function isRawTechnicalMessage(msg: string): boolean {
         lower.includes("cannot get ") ||
         lower.includes("cannot post ") ||
         lower.includes("cannot put ") ||
+        lower.includes("cannot patch ") ||
         lower.includes("cannot delete ") ||
+        lower.includes("strconv.parse") ||
+        lower.includes("cannot unmarshal") ||
+        lower.includes("<!doctype html") ||
+        lower.includes("request entity too large") ||
+        lower.includes("bad gateway") ||
         lower.includes("unexpected token") ||
         lower.includes("syntaxerror") ||
         lower.includes("sqlserver") ||
@@ -83,8 +123,9 @@ function cleanTechnicalTokens(msg: string): string {
         // Hapus awalan kode teknis seperti "HTTP 422 Unprocessable Entity: " atau "HIERARCHY_MISMATCH: "
         .replace(/^HTTP\s+\d{3}[^:]*:\s*/i, "")
         .replace(/^[A-Z][A-Z0-9_]{2,}:\s*/, "")
-        // Hapus nama constraint SQL di dalam tanda kurung seperti (UQ_Unit_Property_Code), (CK_...), (FK_...)
-        .replace(/\s*\((?:UQ|CK|FK|PK|IX)_[A-Za-z0-9_]+\)/g, "")
+        // Hapus nama constraint/trigger SQL di dalam tanda kurung maupun berdiri sendiri
+        .replace(/\s*\((?:UQ|CK|FK|PK|IX|trg)_[A-Za-z0-9_]+\)/gi, "")
+        .replace(/\b(?:UQ|CK|FK|PK|IX|trg)_[A-Za-z0-9_]+\b/g, "")
         // Ganti status bahasa Inggris yang terlalu teknis di kalimat
         .replace(/\bOCCUPIED\b/g, "sedang dihuni")
         .replace(/\s{2,}/g, " ")

@@ -70,7 +70,7 @@ export default function ExpensesPage() {
     }
     if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
       const msg =
-        "Nominal pengeluaran harus lebih besar dari 0 (CK_Expense_Amount).";
+        "Nominal pengeluaran harus lebih besar dari 0.";
       setModalError(msg);
       setErrorBanner(msg);
       return;

@@ -72,17 +72,17 @@ export function Header({ onMenuClick }: HeaderProps) {
   return (
     <header className="sticky top-0 z-30 flex h-16 items-center justify-between border-b border-[#E2E8F0] bg-[#FFFFFF] px-4 sm:px-8">
       {/* Left: Mobile Menu + Page Title */}
-      <div className="flex items-center gap-3">
+      <div className="flex min-w-0 items-center gap-3">
         <button
           type="button"
           onClick={onMenuClick}
-          className="rounded-lg p-2 text-[#0F172A] hover:bg-[#F8FAFC] lg:hidden"
+          className="shrink-0 rounded-lg p-2 text-[#0F172A] hover:bg-[#F8FAFC] lg:hidden"
           aria-label="Buka menu"
         >
           <Menu size={20} />
         </button>
 
-        <h1 className="text-xl font-bold tracking-tight text-[#0F172A]">
+        <h1 className="truncate text-xl font-bold tracking-tight text-[#0F172A]">
           {pageTitle}
         </h1>
       </div>

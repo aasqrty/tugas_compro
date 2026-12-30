@@ -1554,11 +1554,11 @@ export default function PropertyDetailPage() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              Hapus Unit {deletingUnit?.unitCode}?
+              Pindahkan Unit {deletingUnit?.unitCode} ke Tempat Sampah?
             </AlertDialogTitle>
             <AlertDialogDescription>
-              Unit kamar berstatus {deletingUnit?.status} ini akan dihapus
-              secara permanen dari daftar unit properti.
+              Unit kamar berstatus {deletingUnit?.status} ini akan dipindahkan
+              ke Tempat Sampah (Trash) dan dapat dipulihkan kembali.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -1570,7 +1570,9 @@ export default function PropertyDetailPage() {
               onClick={handleConfirmDeleteUnit}
               disabled={deleteMutation.isPending}
             >
-              {deleteMutation.isPending ? "Menghapus..." : "Hapus Permanen"}
+              {deleteMutation.isPending
+                ? "Memindahkan..."
+                : "Ya, Pindahkan ke Trash"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

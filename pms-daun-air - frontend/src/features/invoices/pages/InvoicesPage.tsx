@@ -135,7 +135,7 @@ export default function InvoicesPage() {
       parsedPrice < 0
     ) {
       const msg =
-        "Kuantitas wajib > 0 dan tarif satuan tidak boleh negatif (CK_InvoiceDetail_Quantity).";
+        "Kuantitas harus lebih besar dari 0 dan tarif satuan tidak boleh negatif.";
       setDetailError(msg);
       setErrorBanner(msg);
       return;

@@ -13,8 +13,8 @@ export interface CustomerItem {
   identityType: "KTP" | "PASSPORT";
   identityNumber: string;
   phone: string;
-  email: string;
-  address: string;
+  email: string | null;
+  address: string | null;
   emergencyContacts: EmergencyContactItem[];
   activeUnitCode?: string;
   createdAt: string;

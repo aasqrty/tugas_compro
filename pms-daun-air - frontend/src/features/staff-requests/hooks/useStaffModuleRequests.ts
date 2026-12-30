@@ -59,6 +59,7 @@ export function useStaffModuleRequests(
     mutationFn: (id: string) => deleteStaffRequest(id),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["staff-requests"] });
+      await queryClient.invalidateQueries({ queryKey: ["notifications"] });
     },
   });
 

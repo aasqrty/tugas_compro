@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Users } from "lucide-react";
 import {
   Dialog,
@@ -80,33 +80,19 @@ function getRentLabel(freq: PaymentFrequency): string {
   }
 }
 
-export function CheckInDialog({
-  open,
-  onOpenChange,
+function CheckInDialogBody({
   properties,
   selectedPropertyId,
   onPropertyChange,
   availableUnits,
   customers,
   onSubmitContract,
+  onClose,
   isSubmitting,
-}: CheckInDialogProps) {
+}: Omit<CheckInDialogProps, "open" | "onOpenChange"> & {
+  onClose: () => void;
+}) {
   const isStaff = useAuthStore((state) => state.isStaff());
-
-  const [unitId, setUnitId] = useState("");
-  const [paymentFrequency, setPaymentFrequency] =
-    useState<PaymentFrequency>("MONTHLY");
-  const [startDate, setStartDate] = useState(
-    new Date().toISOString().slice(0, 10)
-  );
-  const [endDate, setEndDate] = useState("");
-  const [monthlyRent, setMonthlyRent] = useState<number>(0);
-  const [depositAmount, setDepositAmount] = useState<number>(0);
-  const [occupantCount, setOccupantCount] = useState<number>(1);
-  const [occupants, setOccupants] = useState<OccupantFormSlot[]>([
-    createEmptySlot(),
-  ]);
-  const [submitError, setSubmitError] = useState<string | null>(null);
 
   const selectedProperty = useMemo(
     () => properties.find((p) => p.id === selectedPropertyId),
@@ -118,72 +104,65 @@ export function CheckInDialog({
     [selectedProperty]
   );
 
-  // Kunci periode kontrak otomatis sesuai tipe properti
-  useEffect(() => {
-    if (isVilla) {
-      setPaymentFrequency("DAILY");
-    } else if (paymentFrequency === "DAILY") {
-      setPaymentFrequency("MONTHLY");
-    }
-  }, [isVilla, paymentFrequency]);
+  const [unitId, setUnitId] = useState("");
+  const [paymentFrequency, setPaymentFrequency] = useState<PaymentFrequency>(
+    () => (isVilla ? "DAILY" : "MONTHLY")
+  );
+  const [startDate, setStartDate] = useState(() =>
+    new Date().toISOString().slice(0, 10)
+  );
+  const [endDate, setEndDate] = useState("");
+  const [monthlyRent, setMonthlyRent] = useState<number>(0);
+  const [depositAmount, setDepositAmount] = useState<number>(0);
+  const [occupantCount, setOccupantCount] = useState<number>(1);
+  const [occupants, setOccupants] = useState<OccupantFormSlot[]>(() => [
+    createEmptySlot(),
+  ]);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
-  // Sesuaikan jumlah form penghuni secara otomatis ketika occupantCount berubah
-  useEffect(() => {
-    setOccupants((prev) => {
-      if (occupantCount === prev.length) return prev;
-      if (occupantCount > prev.length) {
-        const extra = Array.from(
-          { length: occupantCount - prev.length },
-          () => createEmptySlot()
-        );
-        return [...prev, ...extra];
-      }
-      return prev.slice(0, occupantCount);
-    });
-  }, [occupantCount]);
+  const effectiveFrequency: PaymentFrequency = isVilla
+    ? "DAILY"
+    : paymentFrequency === "DAILY"
+      ? "MONTHLY"
+      : paymentFrequency;
 
-  // Isi otomatis tarif dari unit yang dipilih
-  useEffect(() => {
-    if (!unitId) return;
-    const unit = availableUnits.find((u) => u.id === unitId);
+  const handlePropertySelect = (nextPropertyId: string) => {
+    onPropertyChange(nextPropertyId);
+    const nextProp = properties.find((p) => p.id === nextPropertyId);
+    setPaymentFrequency(detectIsVilla(nextProp) ? "DAILY" : "MONTHLY");
+    setUnitId("");
+    setMonthlyRent(0);
+    setDepositAmount(0);
+  };
+
+  const handleUnitSelect = (nextUnitId: string) => {
+    setUnitId(nextUnitId);
+    const unit = availableUnits.find((u) => u.id === nextUnitId);
     if (unit) {
       setMonthlyRent(unit.baseRent);
       setDepositAmount(unit.baseRent);
     }
-  }, [unitId, availableUnits]);
+  };
 
-  // Reset saat modal dibuka
-  useEffect(() => {
-    if (!open) return;
-    setUnitId("");
-    setStartDate(new Date().toISOString().slice(0, 10));
-    setEndDate("");
-    setMonthlyRent(0);
-    setDepositAmount(0);
-    setOccupantCount(1);
-    setOccupants([createEmptySlot()]);
-    setSubmitError(null);
-    setPaymentFrequency(isVilla ? "DAILY" : "MONTHLY");
-  }, [open, isVilla]);
-
-  const handlePropertySelect = (nextPropertyId: string) => {
-    onPropertyChange(nextPropertyId);
-    setUnitId("");
-    setMonthlyRent(0);
-    setDepositAmount(0);
+  const handleOccupantCountChange = (rawCount: number) => {
+    const n = Math.max(1, Math.min(10, rawCount || 1));
+    setOccupantCount(n);
+    setOccupants((prev) => {
+      if (n === prev.length) return prev;
+      if (n > prev.length) {
+        const extra = Array.from({ length: n - prev.length }, () =>
+          createEmptySlot()
+        );
+        return [...prev, ...extra];
+      }
+      return prev.slice(0, n);
+    });
   };
 
   const updateSlot = (index: number, patch: Partial<OccupantFormSlot>) => {
     setOccupants((prev) =>
       prev.map((slot, i) => (i === index ? { ...slot, ...patch } : slot))
     );
-  };
-
-  const handleDialogOpenChange = (nextOpen: boolean) => {
-    if (!nextOpen) {
-      setSubmitError(null);
-    }
-    onOpenChange(nextOpen);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -266,9 +245,9 @@ export function CheckInDialog({
         endDate,
         monthlyRent,
         depositAmount: Number.isFinite(depositAmount) ? depositAmount : 0,
-        paymentFrequency: isVilla ? "DAILY" : paymentFrequency,
+        paymentFrequency: effectiveFrequency,
       });
-      handleDialogOpenChange(false);
+      onClose();
     } catch (err) {
       setSubmitError(
         err instanceof Error ? err.message : "Gagal menerbitkan kontrak."
@@ -277,110 +256,97 @@ export function CheckInDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={handleDialogOpenChange}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
-        <DialogHeader>
-          <DialogTitle>Terbitkan Kontrak Sewa Baru</DialogTitle>
-          <DialogDescription>
-            Tentukan jumlah penghuni dan durasi kontrak sesuai tipe properti.
-          </DialogDescription>
-        </DialogHeader>
+    <form onSubmit={handleSubmit} className="space-y-4">
+      {submitError && (
+        <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+          {submitError}
+        </div>
+      )}
 
-        <form onSubmit={handleSubmit} className="space-y-4">
-          {submitError && (
-            <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-              {submitError}
+      {/* Properti & Periode */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="space-y-1.5">
+          <Label htmlFor="contractPropertyId">Properti</Label>
+          <select
+            id="contractPropertyId"
+            value={selectedPropertyId}
+            disabled={isStaff}
+            onChange={(e) => handlePropertySelect(e.target.value)}
+            className="flex h-9 w-full rounded-lg border border-input bg-background px-2.5 text-sm outline-none disabled:opacity-60"
+            required
+          >
+            {properties.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+                {p.propertyCode ? ` (${p.propertyCode})` : ""}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="space-y-1.5">
+          <Label htmlFor="paymentFrequency">Periode Kontrak</Label>
+          {isVilla ? (
+            <div className="flex h-9 items-center rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-sm font-medium text-emerald-800">
+              Harian (Khusus Tipe Villa)
             </div>
+          ) : (
+            <select
+              id="paymentFrequency"
+              value={effectiveFrequency}
+              onChange={(e) =>
+                setPaymentFrequency(e.target.value as PaymentFrequency)
+              }
+              className="flex h-9 w-full rounded-lg border border-input bg-background px-2.5 text-sm outline-none"
+            >
+              <option value="MONTHLY">Bulanan (Guest House / Kos)</option>
+              <option value="YEARLY">Tahunan (Guest House / Kos)</option>
+            </select>
           )}
+        </div>
+      </div>
 
-          {/* Properti & Periode */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="contractPropertyId">Properti</Label>
-              <select
-                id="contractPropertyId"
-                value={selectedPropertyId}
-                disabled={isStaff}
-                onChange={(e) => handlePropertySelect(e.target.value)}
-                className="flex h-9 w-full rounded-lg border border-input bg-background px-2.5 text-sm outline-none disabled:opacity-60"
-                required
-              >
-                {properties.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                    {p.propertyCode ? ` (${p.propertyCode})` : ""}
-                  </option>
-                ))}
-              </select>
-            </div>
+      {/* Kamar & Jumlah Penghuni */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="space-y-1.5">
+          <Label htmlFor="unitId">Kamar Tersedia</Label>
+          <select
+            id="unitId"
+            value={unitId}
+            onChange={(e) => handleUnitSelect(e.target.value)}
+            className="flex h-9 w-full rounded-lg border border-input bg-background px-2.5 text-sm outline-none"
+            required
+          >
+            <option value="">
+              {availableUnits.length === 0
+                ? "-- Tidak ada kamar AVAILABLE --"
+                : "-- Pilih Unit --"}
+            </option>
+            {availableUnits.map((u) => (
+              <option key={u.id} value={u.id}>
+                {u.unitCode} ({u.unitTypeName})
+              </option>
+            ))}
+          </select>
+        </div>
 
-            <div className="space-y-1.5">
-              <Label htmlFor="paymentFrequency">Periode Kontrak</Label>
-              {isVilla ? (
-                <div className="flex h-9 items-center rounded-lg border border-emerald-200 bg-emerald-50 px-3 text-sm font-medium text-emerald-800">
-                  Harian (Khusus Tipe Villa)
-                </div>
-              ) : (
-                <select
-                  id="paymentFrequency"
-                  value={paymentFrequency}
-                  onChange={(e) =>
-                    setPaymentFrequency(e.target.value as PaymentFrequency)
-                  }
-                  className="flex h-9 w-full rounded-lg border border-input bg-background px-2.5 text-sm outline-none"
-                >
-                  <option value="MONTHLY">Bulanan (Guest House / Kos)</option>
-                  <option value="YEARLY">Tahunan (Guest House / Kos)</option>
-                </select>
-              )}
-            </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="occupantCount">Jumlah Penghuni</Label>
+          <div className="flex items-center gap-2">
+            <Users className="h-4 w-4 text-muted-foreground" />
+            <Input
+              id="occupantCount"
+              type="number"
+              min={1}
+              max={10}
+              value={occupantCount}
+              onChange={(e) =>
+                handleOccupantCountChange(Number(e.target.value) || 1)
+              }
+            />
           </div>
-
-          {/* Kamar & Jumlah Penghuni */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="unitId">Kamar Tersedia</Label>
-              <select
-                id="unitId"
-                value={unitId}
-                onChange={(e) => setUnitId(e.target.value)}
-                className="flex h-9 w-full rounded-lg border border-input bg-background px-2.5 text-sm outline-none"
-                required
-              >
-                <option value="">
-                  {availableUnits.length === 0
-                    ? "-- Tidak ada kamar AVAILABLE --"
-                    : "-- Pilih Unit --"}
-                </option>
-                {availableUnits.map((u) => (
-                  <option key={u.id} value={u.id}>
-                    {u.unitCode} ({u.unitTypeName})
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="space-y-1.5">
-              <Label htmlFor="occupantCount">Jumlah Penghuni</Label>
-              <div className="flex items-center gap-2">
-                <Users className="h-4 w-4 text-muted-foreground" />
-                <Input
-                  id="occupantCount"
-                  type="number"
-                  min={1}
-                  max={10}
-                  value={occupantCount}
-                  onChange={(e) => {
-                    const n = Math.max(
-                      1,
-                      Math.min(10, Number(e.target.value) || 1)
-                    );
-                    setOccupantCount(n);
-                  }}
-                />
-              </div>
-            </div>
-          </div>
+        </div>
+      </div>
 
           {/* Form Dinamis N Penghuni */}
           <div className="space-y-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5">
@@ -503,10 +469,10 @@ export function CheckInDialog({
           </div>
 
           {/* Nominal Sewa & Deposit */}
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <div className="space-y-1.5">
               <Label htmlFor="monthlyRent">
-                {getRentLabel(isVilla ? "DAILY" : paymentFrequency)}
+                {getRentLabel(effectiveFrequency)}
               </Label>
               <Input
                 id="monthlyRent"
@@ -534,7 +500,7 @@ export function CheckInDialog({
             <Button
               type="button"
               variant="outline"
-              onClick={() => handleDialogOpenChange(false)}
+              onClick={onClose}
               disabled={isSubmitting}
             >
               Batal
@@ -544,6 +510,36 @@ export function CheckInDialog({
             </Button>
           </DialogFooter>
         </form>
+  );
+}
+
+export function CheckInDialog({
+  open,
+  onOpenChange,
+  ...rest
+}: CheckInDialogProps) {
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen && rest.isSubmitting) return;
+        onOpenChange(nextOpen);
+      }}
+    >
+      <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-xl">
+        <DialogHeader>
+          <DialogTitle>Terbitkan Kontrak Sewa Baru</DialogTitle>
+          <DialogDescription>
+            Tentukan jumlah penghuni dan durasi kontrak sesuai tipe properti.
+          </DialogDescription>
+        </DialogHeader>
+
+        {open && (
+          <CheckInDialogBody
+            {...rest}
+            onClose={() => onOpenChange(false)}
+          />
+        )}
       </DialogContent>
     </Dialog>
   );

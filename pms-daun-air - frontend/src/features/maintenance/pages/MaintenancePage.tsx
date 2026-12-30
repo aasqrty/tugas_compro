@@ -798,7 +798,7 @@ export default function MaintenancePage() {
               Linimasa Status — {activeHistoryItem?.requestNumber}
             </DialogTitle>
             <DialogDescription>
-              Catatan otomatis dari trigger MaintenanceStatusHistory.
+              Catatan otomatis riwayat perubahan status tiket pemeliharaan.
             </DialogDescription>
           </DialogHeader>
           <div className="space-y-3">
