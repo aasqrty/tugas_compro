@@ -1,10 +1,21 @@
-import apiClient, { unwrapApiData, unwrapApiList } from "@/lib/axios";
+import apiClient, {
+  unwrapApiData,
+  unwrapApiList,
+  unwrapApiResponse,
+} from "@/lib/axios";
 import type { ApiSuccess } from "@/types/api";
 import type {
   CreateCustomerPayload,
   CustomerItem,
   EmergencyContactItem,
 } from "../types/customer.types";
+
+export interface PaginatedCustomersResult {
+  items: CustomerItem[];
+  total: number;
+  page: number;
+  limit: number;
+}
 
 let MOCK_CUSTOMERS: CustomerItem[] = [
   {
@@ -80,8 +91,12 @@ export async function fetchCustomers(
     await new Promise((r) => setTimeout(r, 150));
     return [...MOCK_CUSTOMERS];
   }
+  const params: Record<string, string | number> = { limit: 100 };
+  if (propertyId && propertyId !== "ALL") {
+    params.propertyId = propertyId;
+  }
   const res = await apiClient.get<ApiSuccess<unknown>>("/customers", {
-    params: propertyId ? { propertyId } : undefined,
+    params,
   });
   return unwrapApiList<CustomerItem>(unwrapApiData(res)).map((item) => ({
     ...item,
@@ -89,6 +104,61 @@ export async function fetchCustomers(
       ? item.emergencyContacts
       : [],
   }));
+}
+
+export async function fetchCustomersPaginated(options: {
+  propertyId?: string;
+  page?: number;
+  limit?: number;
+  search?: string;
+}): Promise<PaginatedCustomersResult> {
+  const page = options.page ?? 1;
+  const limit = options.limit ?? 20;
+
+  if (isMock()) {
+    await new Promise((r) => setTimeout(r, 150));
+    const q = (options.search ?? "").trim().toLowerCase();
+    const filtered = !q
+      ? MOCK_CUSTOMERS
+      : MOCK_CUSTOMERS.filter(
+          (c) =>
+            c.fullName.toLowerCase().includes(q) ||
+            c.customerCode.toLowerCase().includes(q) ||
+            c.phone.includes(q)
+        );
+    const start = (page - 1) * limit;
+    return {
+      items: filtered.slice(start, start + limit),
+      total: filtered.length,
+      page,
+      limit,
+    };
+  }
+
+  const params: Record<string, string | number> = { page, limit };
+  if (options.propertyId && options.propertyId !== "ALL") {
+    params.propertyId = options.propertyId;
+  }
+  if (options.search?.trim()) {
+    params.search = options.search.trim();
+  }
+
+  const res = await apiClient.get<ApiSuccess<unknown>>("/customers", {
+    params,
+  });
+  const { data, meta } = unwrapApiResponse(res);
+  const items = unwrapApiList<CustomerItem>(data).map((item) => ({
+    ...item,
+    emergencyContacts: Array.isArray(item.emergencyContacts)
+      ? item.emergencyContacts
+      : [],
+  }));
+  return {
+    items,
+    total: meta?.total ?? items.length,
+    page: meta?.page ?? page,
+    limit: meta?.limit ?? limit,
+  };
 }
 
 export async function fetchCustomerById(

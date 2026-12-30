@@ -1,9 +1,20 @@
-import apiClient, { unwrapApiData, unwrapApiList } from "@/lib/axios";
+import apiClient, {
+  unwrapApiData,
+  unwrapApiList,
+  unwrapApiResponse,
+} from "@/lib/axios";
 import type { ApiSuccess } from "@/types/api";
 import type {
   ComplaintItem,
   ComplaintSeverity,
 } from "../types/complaint.types";
+
+export interface PaginatedComplaintsResult {
+  items: ComplaintItem[];
+  total: number;
+  page: number;
+  limit: number;
+}
 
 export interface MasterComplaintGroup {
   key: string;
@@ -85,12 +96,61 @@ export async function fetchComplaintsByProperty(
     if (!propertyId || propertyId === "ALL") return MOCK_COMPLAINTS;
     return MOCK_COMPLAINTS.filter((c) => c.propertyId === propertyId);
   }
-  const params =
-    propertyId && propertyId !== "ALL" ? { propertyId } : undefined;
+  const params: Record<string, string | number> = { limit: 100 };
+  if (propertyId && propertyId !== "ALL") {
+    params.propertyId = propertyId;
+  }
   const res = await apiClient.get<ApiSuccess<unknown>>("/complaints", {
     params,
   });
   return unwrapApiList<ComplaintItem>(unwrapApiData(res));
+}
+
+export async function fetchComplaintsPaginated(options: {
+  propertyId?: string;
+  page?: number;
+  limit?: number;
+  search?: string;
+  status?: string;
+}): Promise<PaginatedComplaintsResult> {
+  const page = options.page ?? 1;
+  const limit = options.limit ?? 20;
+
+  if (isMock()) {
+    await new Promise((r) => setTimeout(r, 150));
+    const filtered = MOCK_COMPLAINTS.filter(
+      (c) =>
+        !options.propertyId ||
+        options.propertyId === "ALL" ||
+        c.propertyId === options.propertyId
+    );
+    const start = (page - 1) * limit;
+    return {
+      items: filtered.slice(start, start + limit),
+      total: filtered.length,
+      page,
+      limit,
+    };
+  }
+
+  const params: Record<string, string | number> = { page, limit };
+  if (options.propertyId && options.propertyId !== "ALL") {
+    params.propertyId = options.propertyId;
+  }
+  if (options.status) params.status = options.status;
+  if (options.search?.trim()) params.search = options.search.trim();
+
+  const res = await apiClient.get<ApiSuccess<unknown>>("/complaints", {
+    params,
+  });
+  const { data, meta } = unwrapApiResponse(res);
+  const items = unwrapApiList<ComplaintItem>(data);
+  return {
+    items,
+    total: meta?.total ?? items.length,
+    page: meta?.page ?? page,
+    limit: meta?.limit ?? limit,
+  };
 }
 
 export async function fetchMasterComplaints(

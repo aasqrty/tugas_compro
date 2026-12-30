@@ -16,6 +16,7 @@ import {
 import { DataTable, type ColumnDef } from "@/components/ui/DataTable";
 import { formatDateID } from "@/lib/date";
 import { useAuthStore } from "@/stores/auth-store";
+import { usePropertiesList } from "@/features/properties/hooks/useProperties";
 import {
   createStaffRequest,
   type StaffRequestItem,
@@ -30,9 +31,13 @@ import {
 } from "@/features/staff-requests/hooks/useStaffModuleRequests";
 import {
   resolveComplaintImageUrl,
+  uploadComplaintDraftImage,
   uploadComplaintImage,
 } from "../api/complaint.api";
-import { useComplaintMutations, useComplaints } from "../hooks/useComplaints";
+import {
+  useComplaintMutations,
+  useComplaintsPaginated,
+} from "../hooks/useComplaints";
 import type {
   ComplaintItem,
   ComplaintSeverity,
@@ -56,6 +61,11 @@ function buildSyntheticComplaintRow(
   variant: "CREATE_PENDING" | "CREATE_REJECTED"
 ): ComplaintTableRow {
   const p = parseStaffRequestPayload<Record<string, unknown>>(req.payloadJson);
+  const rawImageUrl =
+    typeof p.imageUrl === "string" && p.imageUrl.trim() !== ""
+      ? p.imageUrl.trim()
+      : null;
+
   return {
     id: `sr-${req.id}`,
     ticketNumber:
@@ -69,6 +79,7 @@ function buildSyntheticComplaintRow(
     description: String(p.description ?? req.summary),
     status: "OPEN",
     createdAt: req.createdDate,
+    imageUrl: rawImageUrl,
     _requestMeta: { variant, request: req },
   };
 }
@@ -80,10 +91,15 @@ export default function ComplaintsPage() {
     (state) => state.activePropertyId ?? "1"
   );
   const isAdmin = useAuthStore((state) => state.hasRole(["ADMIN"]));
-  const targetPropertyId =
+  const assignedPropertyId =
     !isAdmin && user?.assignedPropertyId
       ? String(user.assignedPropertyId)
       : activePropertyId;
+
+  const { data: properties = [] } = usePropertiesList();
+  const [propertyFilter, setPropertyFilter] = useState<string>("ALL");
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(20);
 
   const {
     isStaff,
@@ -99,10 +115,27 @@ export default function ComplaintsPage() {
     clearDeleteError,
   } = useStaffModuleRequests("COMPLAINT");
 
-  const { data: complaints = [], isLoading } = useComplaints();
+  const { data: complaintPage, isLoading } = useComplaintsPaginated({
+    propertyId: isAdmin ? propertyFilter : assignedPropertyId,
+    page,
+    limit,
+  });
+  const complaints = useMemo(
+    () => complaintPage?.items ?? [],
+    [complaintPage]
+  );
   const { createMutation, resolveMutation } = useComplaintMutations();
 
+  const propertyMap = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const p of properties) {
+      map[p.id] = p.name;
+    }
+    return map;
+  }, [properties]);
+
   const [openCreate, setOpenCreate] = useState(false);
+  const [modalPropertyId, setModalPropertyId] = useState<string>("");
   const [categoryName, setCategoryName] = useState("AC & Pendingin");
   const [reporterName, setReporterName] = useState("");
   const [unitCode, setUnitCode] = useState("");
@@ -111,6 +144,7 @@ export default function ComplaintsPage() {
   const [imageFile, setImageFile] = useState<File | null>(null);
   const [imagePreview, setImagePreview] = useState<string | null>(null);
   const [uploadingImage, setUploadingImage] = useState(false);
+  const [createModalError, setCreateModalError] = useState<string | null>(null);
 
   const [previewModalUrl, setPreviewModalUrl] = useState<string | null>(null);
 
@@ -123,15 +157,28 @@ export default function ComplaintsPage() {
   const [requestNotice, setRequestNotice] = useState<string | null>(null);
   const [isSubmittingRequest, setIsSubmittingRequest] = useState(false);
 
+  const resolvedCreatePropertyId = isAdmin
+    ? modalPropertyId ||
+      (propertyFilter !== "ALL"
+        ? propertyFilter
+        : properties[0]?.id ?? activePropertyId)
+    : assignedPropertyId;
+
   const displayComplaints = useMemo<ComplaintTableRow[]>(() => {
     if (!isStaff) return complaints;
 
-    const pendingRows = pendingCreateRequests.map((req) =>
-      buildSyntheticComplaintRow(req, "CREATE_PENDING")
-    );
-    const rejectedRows = rejectedCreateRequests.map((req) =>
-      buildSyntheticComplaintRow(req, "CREATE_REJECTED")
-    );
+    const pendingRows =
+      page === 1
+        ? pendingCreateRequests.map((req) =>
+            buildSyntheticComplaintRow(req, "CREATE_PENDING")
+          )
+        : [];
+    const rejectedRows =
+      page === 1
+        ? rejectedCreateRequests.map((req) =>
+            buildSyntheticComplaintRow(req, "CREATE_REJECTED")
+          )
+        : [];
     const mappedExisting = complaints.map<ComplaintTableRow>((row) => {
       const matched = pendingTargetRequests.find(
         (r) => String(r.targetEntityId ?? "") === row.id
@@ -149,6 +196,7 @@ export default function ComplaintsPage() {
     return [...pendingRows, ...rejectedRows, ...mappedExisting];
   }, [
     isStaff,
+    page,
     complaints,
     pendingCreateRequests,
     rejectedCreateRequests,
@@ -161,6 +209,7 @@ export default function ComplaintsPage() {
     setUnitCode("");
     setSeverity("MEDIUM");
     setDescription("");
+    setCreateModalError(null);
     setImageFile(null);
     if (imagePreview) URL.revokeObjectURL(imagePreview);
     setImagePreview(null);
@@ -182,15 +231,24 @@ export default function ComplaintsPage() {
       return;
     }
     if (!/\.(jpe?g|png|webp)$/i.test(file.name)) {
-      setErrorBanner("Format gambar harus JPG, JPEG, PNG, atau WEBP.");
+      const msg = "Format gambar harus JPG, JPEG, PNG, atau WEBP.";
+      setCreateModalError(msg);
+      setErrorBanner(msg);
+      setImageFile(null);
+      setImagePreview(null);
       e.target.value = "";
       return;
     }
     if (file.size > 5 * 1024 * 1024) {
-      setErrorBanner("Ukuran gambar maksimal 5 MB.");
+      const msg = "Ukuran gambar maksimal 5 MB.";
+      setCreateModalError(msg);
+      setErrorBanner(msg);
+      setImageFile(null);
+      setImagePreview(null);
       e.target.value = "";
       return;
     }
+    setCreateModalError(null);
     setImageFile(file);
     setImagePreview(URL.createObjectURL(file));
   };
@@ -213,23 +271,33 @@ export default function ComplaintsPage() {
     if (!reporterName.trim() || !unitCode.trim() || !description.trim()) return;
     try {
       setErrorBanner(null);
+      setCreateModalError(null);
       clearDeleteError();
       setRequestNotice(null);
 
       if (!isAdmin) {
         setIsSubmittingRequest(true);
+        let draftImageUrl: string | undefined;
+        if (imageFile) {
+          setUploadingImage(true);
+          const uploaded = await uploadComplaintDraftImage(imageFile);
+          draftImageUrl = uploaded.imageUrl;
+          setUploadingImage(false);
+        }
+
         await createStaffRequest({
-          propertyId: targetPropertyId,
+          propertyId: assignedPropertyId,
           entityType: "COMPLAINT",
           actionType: "CREATE",
           summary: `Keluhan Unit ${unitCode.trim()} - ${categoryName.trim()} (${reporterName.trim()})`,
           payload: {
-            propertyId: targetPropertyId,
+            propertyId: assignedPropertyId,
             categoryName: categoryName.trim(),
             reporterName: reporterName.trim(),
             unitCode: unitCode.trim(),
             severity,
             description: description.trim(),
+            ...(draftImageUrl ? { imageUrl: draftImageUrl } : {}),
           },
         });
         await queryClient.invalidateQueries({ queryKey: ["staff-requests"] });
@@ -241,7 +309,7 @@ export default function ComplaintsPage() {
       }
 
       const created = await createMutation.mutateAsync({
-        propertyId: targetPropertyId,
+        propertyId: resolvedCreatePropertyId,
         categoryName: categoryName.trim(),
         reporterName: reporterName.trim(),
         unitCode: unitCode.trim(),
@@ -260,9 +328,10 @@ export default function ComplaintsPage() {
 
       handleOpenCreateChange(false);
     } catch (err) {
-      setErrorBanner(
-        err instanceof Error ? err.message : "Gagal menyimpan keluhan."
-      );
+      const msg =
+        err instanceof Error ? err.message : "Gagal menyimpan keluhan.";
+      setCreateModalError(msg);
+      setErrorBanner(msg);
     } finally {
       setUploadingImage(false);
       setIsSubmittingRequest(false);
@@ -281,7 +350,7 @@ export default function ComplaintsPage() {
       if (!isAdmin) {
         setIsSubmittingRequest(true);
         await createStaffRequest({
-          propertyId: resolvingTicket.propertyId || targetPropertyId,
+          propertyId: resolvingTicket.propertyId || assignedPropertyId,
           entityType: "COMPLAINT",
           actionType: "RESOLVE",
           targetEntityId: resolvingTicket.id,
@@ -318,15 +387,21 @@ export default function ComplaintsPage() {
     {
       key: "ticket",
       header: "Tiket & Tanggal",
-      render: (row) => (
-        <div>
-          <p className="font-semibold">{row.ticketNumber}</p>
-          <p className="text-xs text-muted-foreground">{row.categoryName}</p>
-          <p className="text-[11px] text-muted-foreground">
-            {formatDateID(row.createdAt)}
-          </p>
-        </div>
-      ),
+      render: (row) => {
+        const propLabel = row.propertyName || propertyMap[row.propertyId];
+        return (
+          <div>
+            <p className="font-semibold">{row.ticketNumber}</p>
+            <p className="text-xs text-muted-foreground">
+              {row.categoryName}
+              {isAdmin && propLabel ? ` • ${propLabel}` : ""}
+            </p>
+            <p className="text-[11px] text-muted-foreground">
+              {formatDateID(row.createdAt)}
+            </p>
+          </div>
+        );
+      },
     },
     {
       key: "detail",
@@ -476,17 +551,46 @@ export default function ComplaintsPage() {
             tiket.
           </p>
         </div>
-        <Button
-          onClick={() => {
-            setErrorBanner(null);
-            clearDeleteError();
-            setRequestNotice(null);
-            handleOpenCreateChange(true);
-          }}
-        >
-          <Plus className="mr-1.5 h-4 w-4" />
-          {isAdmin ? "Laporkan Keluhan" : "Ajukan Keluhan"}
-        </Button>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          {isAdmin && (
+            <select
+              aria-label="Filter properti keluhan"
+              value={propertyFilter}
+              onChange={(e) => {
+                setPropertyFilter(e.target.value);
+                setPage(1);
+              }}
+              className="h-9 rounded-lg border border-input bg-background px-3 text-sm"
+            >
+              <option value="ALL">Semua Properti</option>
+              {properties.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+            </select>
+          )}
+
+          <Button
+            onClick={() => {
+              setErrorBanner(null);
+              clearDeleteError();
+              setRequestNotice(null);
+              if (isAdmin) {
+                setModalPropertyId(
+                  propertyFilter !== "ALL"
+                    ? propertyFilter
+                    : properties[0]?.id ?? activePropertyId
+                );
+              }
+              handleOpenCreateChange(true);
+            }}
+          >
+            <Plus className="mr-1.5 h-4 w-4" />
+            {isAdmin ? "Laporkan Keluhan" : "Ajukan Keluhan"}
+          </Button>
+        </div>
       </div>
 
       {activeError && (
@@ -513,6 +617,16 @@ export default function ComplaintsPage() {
             : undefined
         }
         emptyMessage="Belum ada keluhan tercatat."
+        pagination={{
+          page: complaintPage?.page ?? page,
+          limit: complaintPage?.limit ?? limit,
+          total: complaintPage?.total ?? complaints.length,
+          onPageChange: setPage,
+          onLimitChange: (nextLimit) => {
+            setLimit(nextLimit);
+            setPage(1);
+          },
+        }}
       />
 
       {/* Modal Laporkan Keluhan */}
@@ -526,6 +640,30 @@ export default function ComplaintsPage() {
             </DialogTitle>
           </DialogHeader>
           <form onSubmit={handleCreate} className="space-y-3.5">
+            {createModalError && (
+              <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                {createModalError}
+              </div>
+            )}
+
+            {isAdmin && properties.length > 0 && (
+              <div className="space-y-1">
+                <Label htmlFor="complaintPropertySelect">Properti</Label>
+                <select
+                  id="complaintPropertySelect"
+                  value={resolvedCreatePropertyId}
+                  onChange={(e) => setModalPropertyId(e.target.value)}
+                  className="flex h-8 w-full rounded-lg border border-input bg-background px-2.5 text-sm"
+                >
+                  {properties.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.propertyCode ? `${p.propertyCode} — ${p.name}` : p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
                 <Label>Kategori Keluhan</Label>
@@ -580,38 +718,36 @@ export default function ComplaintsPage() {
               />
             </div>
 
-            {isAdmin && (
-              <div className="space-y-1.5">
-                <Label htmlFor="complaint-image">
-                  Bukti Gambar (Opsional, JPG/PNG/WEBP maks. 5 MB)
-                </Label>
-                <label
-                  htmlFor="complaint-image"
-                  className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-[#CBD5E1] bg-[#F8FAFC] px-3 py-2.5 text-xs font-medium text-[#475569] hover:border-[#166534] hover:text-[#166534]"
-                >
-                  <Upload className="h-4 w-4" />
-                  <span>
-                    {imageFile ? imageFile.name : "Pilih gambar bukti keluhan"}
-                  </span>
-                </label>
-                <input
-                  id="complaint-image"
-                  type="file"
-                  accept="image/png,image/jpeg,image/webp"
-                  onChange={handleFileChange}
-                  className="hidden"
-                />
-                {imagePreview && (
-                  <div className="relative mt-2 overflow-hidden rounded-lg border border-[#E2E8F0]">
-                    <img
-                      src={imagePreview}
-                      alt="Pratinjau bukti"
-                      className="max-h-40 w-full object-cover"
-                    />
-                  </div>
-                )}
-              </div>
-            )}
+            <div className="space-y-1.5">
+              <Label htmlFor="complaint-image">
+                Bukti Gambar (Opsional, JPG/PNG/WEBP maks. 5 MB)
+              </Label>
+              <label
+                htmlFor="complaint-image"
+                className="flex cursor-pointer items-center justify-center gap-2 rounded-lg border border-dashed border-[#CBD5E1] bg-[#F8FAFC] px-3 py-2.5 text-xs font-medium text-[#475569] hover:border-[#166534] hover:text-[#166534]"
+              >
+                <Upload className="h-4 w-4" />
+                <span>
+                  {imageFile ? imageFile.name : "Pilih gambar bukti keluhan"}
+                </span>
+              </label>
+              <input
+                id="complaint-image"
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={handleFileChange}
+                className="hidden"
+              />
+              {imagePreview && (
+                <div className="relative mt-2 overflow-hidden rounded-lg border border-[#E2E8F0]">
+                  <img
+                    src={imagePreview}
+                    alt="Pratinjau bukti"
+                    className="max-h-40 w-full object-cover"
+                  />
+                </div>
+              )}
+            </div>
 
             <DialogFooter>
               <Button

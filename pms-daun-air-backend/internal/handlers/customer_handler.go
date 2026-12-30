@@ -1,7 +1,6 @@
 package handlers
 
 import (
-	"fmt"
 	"log"
 	"strconv"
 	"strings"
@@ -324,9 +323,16 @@ func (h *CustomerHandler) Create(c fiber.Ctx) error {
 		code = strings.TrimSpace(req.Code)
 	}
 	if code == "" {
-		var count int
-		_ = h.DB.Get(&count, `SELECT COUNT(1) FROM dbo.Customer WHERE TenantId = @p1`, tenantID)
-		code = fmt.Sprintf("CUST-%04d", count+1)
+		var maxSeq int64
+		_ = h.DB.Get(&maxSeq, `SELECT COALESCE(MAX(CustomerId), 0) FROM dbo.Customer WHERE TenantId = @p1`, tenantID)
+		code = nextUniqueCode(
+			h.DB,
+			`SELECT COUNT(1) FROM dbo.Customer WHERE TenantId = @p1 AND CustomerCode = @p2`,
+			tenantID,
+			"CUST-",
+			4,
+			maxSeq,
+		)
 	}
 
 	if fullName == "" || phone == "" || idNumber == "" {

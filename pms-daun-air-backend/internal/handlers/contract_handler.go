@@ -393,18 +393,25 @@ func (h *ContractHandler) Create(c fiber.Ctx) error {
 		}
 	}
 
-	contractNumber := strings.TrimSpace(req.ContractNumber)
-	if contractNumber == "" {
-		var count int
-		_ = h.DB.Get(&count, `SELECT COUNT(1) FROM dbo.RentalContract WHERE TenantId = @p1`, tenantID)
-		contractNumber = fmt.Sprintf("CTR-%s-%04d", time.Now().Format("200601"), count+1)
-	}
-
 	tx, err := h.DB.Beginx()
 	if err != nil {
 		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal memulai transaksi")
 	}
 	defer tx.Rollback()
+
+	contractNumber := strings.TrimSpace(req.ContractNumber)
+	if contractNumber == "" {
+		var maxContractID int64
+		_ = tx.Get(&maxContractID, `SELECT COALESCE(MAX(ContractId), 0) FROM dbo.RentalContract WHERE TenantId = @p1`, tenantID)
+		contractNumber = nextUniqueCode(
+			tx,
+			`SELECT COUNT(1) FROM dbo.RentalContract WHERE TenantId = @p1 AND ContractNumber = @p2`,
+			tenantID,
+			fmt.Sprintf("CTR-%s-", time.Now().Format("200601")),
+			4,
+			maxContractID,
+		)
+	}
 
 	// Resolusi daftar penghuni (mendukung array dinamis `occupants` maupun legacy primary/additional)
 	type resolvedOccupant struct {
@@ -447,8 +454,15 @@ func (h *ContractHandler) Create(c fiber.Ctx) error {
 						fmt.Sprintf("Penghuni ke-%d: Nama lengkap, nomor telepon, dan nomor identitas wajib diisi", idx+1))
 				}
 
+				custCode := nextUniqueCode(
+					tx,
+					`SELECT COUNT(1) FROM dbo.Customer WHERE TenantId = @p1 AND CustomerCode = @p2`,
+					tenantID,
+					"CUST-",
+					4,
+					maxCustSeq,
+				)
 				maxCustSeq++
-				custCode := fmt.Sprintf("CUST-%04d", maxCustSeq)
 				err = tx.Get(&cid, `
 					INSERT INTO dbo.Customer (TenantId, CustomerCode, FullName, IdentityType, IdentityNumber, Email, Phone, CustomerType, Status, IsDeleted, CreatedBy)
 					OUTPUT INSERTED.CustomerId

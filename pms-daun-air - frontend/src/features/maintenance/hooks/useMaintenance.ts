@@ -4,10 +4,11 @@ import {
   advanceMaintenanceStatus,
   createMaintenanceRequest,
   fetchMaintenanceByProperty,
+  fetchMaintenancePaginated,
 } from "../api/maintenance.api";
 import type { MaintenanceStatus } from "../types/maintenance.types";
 
-export function useMaintenance() {
+export function useMaintenance(propertyIdOverride?: string) {
   const isStaff = useAuthStore((state) => state.isStaff());
   const assignedPropertyId = useAuthStore(
     (state) => state.user?.assignedPropertyId
@@ -18,11 +19,52 @@ export function useMaintenance() {
   const targetPropertyId =
     isStaff && assignedPropertyId
       ? String(assignedPropertyId)
-      : activePropertyId;
+      : (propertyIdOverride ?? activePropertyId);
 
   return useQuery({
     queryKey: ["maintenance", targetPropertyId],
     queryFn: () => fetchMaintenanceByProperty(targetPropertyId),
+  });
+}
+
+export function useMaintenancePaginated(options: {
+  propertyId?: string;
+  page?: number;
+  limit?: number;
+  search?: string;
+  status?: string;
+}) {
+  const isStaff = useAuthStore((state) => state.isStaff());
+  const assignedPropertyId = useAuthStore(
+    (state) => state.user?.assignedPropertyId
+  );
+  const scopedPropertyId =
+    isStaff && assignedPropertyId
+      ? String(assignedPropertyId)
+      : (options.propertyId ?? "ALL");
+  const page = options.page ?? 1;
+  const limit = options.limit ?? 20;
+  const search = options.search ?? "";
+  const status = options.status ?? "";
+
+  return useQuery({
+    queryKey: [
+      "maintenance",
+      "paginated",
+      scopedPropertyId,
+      page,
+      limit,
+      search,
+      status,
+    ],
+    queryFn: () =>
+      fetchMaintenancePaginated({
+        propertyId: scopedPropertyId,
+        page,
+        limit,
+        search,
+        status,
+      }),
   });
 }
 
@@ -34,6 +76,9 @@ export function useMaintenanceMutations() {
     });
     queryClient.invalidateQueries({
       queryKey: ["dashboard-summary"],
+    });
+    queryClient.invalidateQueries({
+      queryKey: ["notifications"],
     });
   };
 

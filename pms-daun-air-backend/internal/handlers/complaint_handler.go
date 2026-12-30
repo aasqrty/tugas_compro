@@ -523,9 +523,16 @@ func (h *ComplaintHandler) Create(c fiber.Ctx) error {
 		}
 	}
 
-	var count int
-	_ = h.DB.Get(&count, `SELECT COUNT(1) FROM dbo.Complaint WHERE TenantId = @p1`, tenantID)
-	compNumber := fmt.Sprintf("CMP-%s-%04d", time.Now().Format("200601"), count+1)
+	var maxCompID int64
+	_ = h.DB.Get(&maxCompID, `SELECT COALESCE(MAX(ComplaintId), 0) FROM dbo.Complaint WHERE TenantId = @p1`, tenantID)
+	compNumber := nextUniqueCode(
+		h.DB,
+		`SELECT COUNT(1) FROM dbo.Complaint WHERE TenantId = @p1 AND ComplaintNumber = @p2`,
+		tenantID,
+		fmt.Sprintf("CMP-%s-", time.Now().Format("200601")),
+		4,
+		maxCompID,
+	)
 
 	var newID int64
 	err := h.DB.Get(&newID, `

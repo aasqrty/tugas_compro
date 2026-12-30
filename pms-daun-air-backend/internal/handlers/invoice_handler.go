@@ -3,6 +3,7 @@ package handlers
 import (
 	"fmt"
 	"log"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -149,7 +150,7 @@ func (h *InvoiceHandler) List(c fiber.Ctx) error {
 		INNER JOIN dbo.Customer cust ON i.CustomerId = cust.CustomerId
 		LEFT JOIN dbo.RentalContract rc ON i.ContractId = rc.ContractId
 		WHERE i.TenantId = @p1
-		  AND (@p2 = 0 OR COALESCE(rc.PropertyId, @p2) = @p2)
+		  AND (@p2 = 0 OR rc.PropertyId = @p2)
 		  AND (@p3 = '' OR i.Status = @p3)
 		  AND (@p4 = '' OR i.InvoiceNumber LIKE @p5 OR cust.FullName LIKE @p5)
 	`, tenantID, propertyID, status, search, searchPattern)
@@ -166,7 +167,7 @@ func (h *InvoiceHandler) List(c fiber.Ctx) error {
 		LEFT JOIN dbo.RentalContract rc ON i.ContractId = rc.ContractId
 		LEFT JOIN dbo.Unit u ON rc.UnitId = u.UnitId
 		WHERE i.TenantId = @p1
-		  AND (@p2 = 0 OR COALESCE(rc.PropertyId, @p2) = @p2)
+		  AND (@p2 = 0 OR rc.PropertyId = @p2)
 		  AND (@p3 = '' OR i.Status = @p3)
 		  AND (@p4 = '' OR i.InvoiceNumber LIKE @p5 OR cust.FullName LIKE @p5)
 		ORDER BY i.InvoiceId DESC
@@ -343,18 +344,25 @@ func (h *InvoiceHandler) Create(c fiber.Ctx) error {
 		totalAmount = 0
 	}
 
-	invNumber := strings.TrimSpace(req.InvoiceNumber)
-	if invNumber == "" {
-		var count int
-		_ = h.DB.Get(&count, `SELECT COUNT(1) FROM dbo.Invoice WHERE TenantId = @p1`, tenantID)
-		invNumber = fmt.Sprintf("INV-%s-%04d", time.Now().Format("200601"), count+1)
-	}
-
 	tx, err := h.DB.Beginx()
 	if err != nil {
 		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal memulai transaksi")
 	}
 	defer tx.Rollback()
+
+	invNumber := strings.TrimSpace(req.InvoiceNumber)
+	if invNumber == "" {
+		var maxInvID int64
+		_ = tx.Get(&maxInvID, `SELECT COALESCE(MAX(InvoiceId), 0) FROM dbo.Invoice WHERE TenantId = @p1`, tenantID)
+		invNumber = nextUniqueCode(
+			tx,
+			`SELECT COUNT(1) FROM dbo.Invoice WHERE TenantId = @p1 AND InvoiceNumber = @p2`,
+			tenantID,
+			fmt.Sprintf("INV-%s-", time.Now().Format("200601")),
+			4,
+			maxInvID,
+		)
+	}
 
 	var invoiceID int64
 	err = tx.Get(&invoiceID, `
@@ -637,35 +645,49 @@ func (h *InvoiceHandler) RecordPayment(c fiber.Ctx) error {
 		PaidAmount  float64 `db:"PaidAmount"`
 		Status      string  `db:"Status"`
 	}
-	if err := tx.Get(&inv, `SELECT TotalAmount, PaidAmount, Status FROM dbo.Invoice WHERE InvoiceId = @p1 AND TenantId = @p2`, invoiceID, tenantID); err != nil {
+	if err := tx.Get(&inv, `
+		SELECT TotalAmount, PaidAmount, Status
+		FROM dbo.Invoice WITH (UPDLOCK, HOLDLOCK)
+		WHERE InvoiceId = @p1 AND TenantId = @p2
+	`, invoiceID, tenantID); err != nil {
 		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Tagihan tidak ditemukan")
 	}
 	if inv.Status == "VOID" || inv.Status == "PAID" {
 		return models.SendError(c, fiber.StatusUnprocessableEntity, "INVALID_STATUS", "Tagihan sudah lunas atau dibatalkan")
 	}
 
-	newPaid := inv.PaidAmount + amount
-	if newPaid > inv.TotalAmount {
+	roundedAmount := math.Round(amount*100) / 100
+	remaining := math.Round((inv.TotalAmount-inv.PaidAmount)*100) / 100
+	if roundedAmount > remaining {
 		return models.SendError(c, fiber.StatusUnprocessableEntity, "OVERPAYMENT", "Nominal pembayaran melebihi sisa tagihan")
 	}
+	newPaid := math.Round((inv.PaidAmount+roundedAmount)*100) / 100
 
-	var count int
-	_ = tx.Get(&count, `SELECT COUNT(1) FROM dbo.Payment WHERE TenantId = @p1`, tenantID)
-	payNumber := fmt.Sprintf("PAY-%s-%04d", time.Now().Format("200601"), count+1)
+	var maxPayID int64
+	_ = tx.Get(&maxPayID, `SELECT COALESCE(MAX(PaymentId), 0) FROM dbo.Payment WHERE TenantId = @p1`, tenantID)
+	payNumber := nextUniqueCode(
+		tx,
+		`SELECT COUNT(1) FROM dbo.Payment WHERE TenantId = @p1 AND PaymentNumber = @p2`,
+		tenantID,
+		fmt.Sprintf("PAY-%s-", time.Now().Format("200601")),
+		4,
+		maxPayID,
+	)
 
 	var paymentID int64
 	err = tx.Get(&paymentID, `
 		INSERT INTO dbo.Payment (TenantId, InvoiceId, PaymentMethodId, PaymentNumber, PaymentDate, Amount, ReferenceNo)
 		OUTPUT INSERTED.PaymentId
 		VALUES (@p1, @p2, @p3, @p4, SYSDATETIME(), @p5, @p6)
-	`, tenantID, invoiceID, paymentMethodID, payNumber, amount, req.ReferenceNo)
+	`, tenantID, invoiceID, paymentMethodID, payNumber, roundedAmount, req.ReferenceNo)
 	if err != nil {
 		log.Println("SQL ERROR Payment.Create:", err)
 		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal mencatat pembayaran")
 	}
 
 	newStatus := inv.Status
-	if newPaid >= inv.TotalAmount {
+	if newPaid >= math.Round(inv.TotalAmount*100)/100 {
+		newPaid = inv.TotalAmount
 		newStatus = "PAID"
 	} else if newStatus == "DRAFT" {
 		newStatus = "ISSUED"
@@ -685,13 +707,26 @@ func (h *InvoiceHandler) RecordPayment(c fiber.Ctx) error {
 		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal menyimpan pembayaran")
 	}
 
+	balanceAfter := math.Round((inv.TotalAmount-newPaid)*100) / 100
+	LogAudit(h.DB, tenantID, &userID, "Payment", &paymentID, "RECORD_PAYMENT", fiber.Map{
+		"invoiceId":  invoiceID,
+		"paidAmount": inv.PaidAmount,
+		"status":     inv.Status,
+	}, fiber.Map{
+		"invoiceId":     invoiceID,
+		"paymentNumber": payNumber,
+		"amount":        roundedAmount,
+		"paidAmount":    newPaid,
+		"invoiceStatus": newStatus,
+	}, c.IP())
+
 	return models.SendSuccess(c, fiber.StatusCreated, "Pembayaran berhasil dicatat", fiber.Map{
 		"id":            strconv.FormatInt(paymentID, 10),
 		"invoiceId":     strconv.FormatInt(invoiceID, 10),
 		"paymentNumber": payNumber,
-		"amount":        amount,
+		"amount":        roundedAmount,
 		"paidAmount":    newPaid,
-		"balanceAmount": inv.TotalAmount - newPaid,
+		"balanceAmount": balanceAfter,
 		"invoiceStatus": newStatus,
 	}, nil)
 }

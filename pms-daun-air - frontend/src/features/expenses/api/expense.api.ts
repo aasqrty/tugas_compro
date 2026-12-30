@@ -1,6 +1,17 @@
-import apiClient, { unwrapApiData, unwrapApiList } from "@/lib/axios";
+import apiClient, {
+  unwrapApiData,
+  unwrapApiList,
+  unwrapApiResponse,
+} from "@/lib/axios";
 import type { ApiSuccess } from "@/types/api";
 import type { ExpenseItem } from "../types/expense.types";
+
+export interface PaginatedExpensesResult {
+  items: ExpenseItem[];
+  total: number;
+  page: number;
+  limit: number;
+}
 
 let MOCK_EXPENSES: ExpenseItem[] = [
   {
@@ -26,16 +37,64 @@ let MOCK_EXPENSES: ExpenseItem[] = [
 const isMock = () => import.meta.env.VITE_USE_MOCK === "true";
 
 export async function fetchExpensesByProperty(
-  propertyId: string
+  propertyId?: string
 ): Promise<ExpenseItem[]> {
   if (isMock()) {
     await new Promise((r) => setTimeout(r, 150));
+    if (!propertyId || propertyId === "ALL") return [...MOCK_EXPENSES];
     return MOCK_EXPENSES.filter((e) => e.propertyId === propertyId);
   }
+  const params: Record<string, string | number> = { limit: 100 };
+  if (propertyId && propertyId !== "ALL") {
+    params.propertyId = propertyId;
+  }
   const res = await apiClient.get<ApiSuccess<unknown>>("/expenses", {
-    params: { propertyId },
+    params,
   });
   return unwrapApiList<ExpenseItem>(unwrapApiData(res));
+}
+
+export async function fetchExpensesPaginated(options: {
+  propertyId?: string;
+  page?: number;
+  limit?: number;
+  search?: string;
+}): Promise<PaginatedExpensesResult> {
+  const page = options.page ?? 1;
+  const limit = options.limit ?? 20;
+
+  if (isMock()) {
+    await new Promise((r) => setTimeout(r, 150));
+    const filtered = MOCK_EXPENSES.filter(
+      (e) =>
+        !options.propertyId ||
+        options.propertyId === "ALL" ||
+        e.propertyId === options.propertyId
+    );
+    const start = (page - 1) * limit;
+    return {
+      items: filtered.slice(start, start + limit),
+      total: filtered.length,
+      page,
+      limit,
+    };
+  }
+
+  const params: Record<string, string | number> = { page, limit };
+  if (options.propertyId && options.propertyId !== "ALL") {
+    params.propertyId = options.propertyId;
+  }
+  if (options.search?.trim()) params.search = options.search.trim();
+
+  const res = await apiClient.get<ApiSuccess<unknown>>("/expenses", { params });
+  const { data, meta } = unwrapApiResponse(res);
+  const items = unwrapApiList<ExpenseItem>(data);
+  return {
+    items,
+    total: meta?.total ?? items.length,
+    page: meta?.page ?? page,
+    limit: meta?.limit ?? limit,
+  };
 }
 
 export async function createExpense(payload: {

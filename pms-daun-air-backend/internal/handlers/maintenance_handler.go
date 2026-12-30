@@ -384,9 +384,16 @@ func (h *MaintenanceHandler) Create(c fiber.Ctx) error {
 		return models.SendError(c, fiber.StatusUnprocessableEntity, "VALIDATION_ERROR", "Properti dan deskripsi kerusakan wajib diisi")
 	}
 
-	var count int
-	_ = h.DB.Get(&count, `SELECT COUNT(1) FROM dbo.MaintenanceRequest WHERE TenantId = @p1`, tenantID)
-	reqNumber := fmt.Sprintf("MNT-%s-%04d", time.Now().Format("200601"), count+1)
+	var maxReqID int64
+	_ = h.DB.Get(&maxReqID, `SELECT COALESCE(MAX(RequestId), 0) FROM dbo.MaintenanceRequest WHERE TenantId = @p1`, tenantID)
+	reqNumber := nextUniqueCode(
+		h.DB,
+		`SELECT COUNT(1) FROM dbo.MaintenanceRequest WHERE TenantId = @p1 AND RequestNumber = @p2`,
+		tenantID,
+		fmt.Sprintf("MNT-%s-", time.Now().Format("200601")),
+		4,
+		maxReqID,
+	)
 
 	var newID int64
 	err := h.DB.Get(&newID, `

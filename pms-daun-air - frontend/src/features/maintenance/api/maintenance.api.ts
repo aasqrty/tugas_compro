@@ -1,10 +1,21 @@
-import apiClient, { unwrapApiData, unwrapApiList } from "@/lib/axios";
+import apiClient, {
+  unwrapApiData,
+  unwrapApiList,
+  unwrapApiResponse,
+} from "@/lib/axios";
 import { fetchFacilitiesByProperty } from "@/features/facilities/api/facility.api";
 import type { ApiSuccess } from "@/types/api";
 import type {
   MaintenanceRequestItem,
   MaintenanceStatus,
 } from "../types/maintenance.types";
+
+export interface PaginatedMaintenanceResult {
+  items: MaintenanceRequestItem[];
+  total: number;
+  page: number;
+  limit: number;
+}
 
 let MOCK_MAINTENANCE: MaintenanceRequestItem[] = [
   {
@@ -37,20 +48,76 @@ let MOCK_MAINTENANCE: MaintenanceRequestItem[] = [
 const isMock = () => import.meta.env.VITE_USE_MOCK === "true";
 
 export async function fetchMaintenanceByProperty(
-  propertyId: string
+  propertyId?: string
 ): Promise<MaintenanceRequestItem[]> {
   if (isMock()) {
     await new Promise((r) => setTimeout(r, 150));
+    if (!propertyId || propertyId === "ALL") return [...MOCK_MAINTENANCE];
     return MOCK_MAINTENANCE.filter((m) => m.propertyId === propertyId);
+  }
+  const params: Record<string, string | number> = { limit: 100 };
+  if (propertyId && propertyId !== "ALL") {
+    params.propertyId = propertyId;
   }
   const res = await apiClient.get<ApiSuccess<unknown>>(
     "/maintenance-requests",
-    { params: { propertyId } }
+    { params }
   );
   return unwrapApiList<MaintenanceRequestItem>(unwrapApiData(res)).map((m) => ({
     ...m,
     history: Array.isArray(m.history) ? m.history : [],
   }));
+}
+
+export async function fetchMaintenancePaginated(options: {
+  propertyId?: string;
+  page?: number;
+  limit?: number;
+  search?: string;
+  status?: string;
+}): Promise<PaginatedMaintenanceResult> {
+  const page = options.page ?? 1;
+  const limit = options.limit ?? 20;
+
+  if (isMock()) {
+    await new Promise((r) => setTimeout(r, 150));
+    const filtered = MOCK_MAINTENANCE.filter(
+      (m) =>
+        !options.propertyId ||
+        options.propertyId === "ALL" ||
+        m.propertyId === options.propertyId
+    );
+    const start = (page - 1) * limit;
+    return {
+      items: filtered.slice(start, start + limit),
+      total: filtered.length,
+      page,
+      limit,
+    };
+  }
+
+  const params: Record<string, string | number> = { page, limit };
+  if (options.propertyId && options.propertyId !== "ALL") {
+    params.propertyId = options.propertyId;
+  }
+  if (options.status) params.status = options.status;
+  if (options.search?.trim()) params.search = options.search.trim();
+
+  const res = await apiClient.get<ApiSuccess<unknown>>(
+    "/maintenance-requests",
+    { params }
+  );
+  const { data, meta } = unwrapApiResponse(res);
+  const items = unwrapApiList<MaintenanceRequestItem>(data).map((m) => ({
+    ...m,
+    history: Array.isArray(m.history) ? m.history : [],
+  }));
+  return {
+    items,
+    total: meta?.total ?? items.length,
+    page: meta?.page ?? page,
+    limit: meta?.limit ?? limit,
+  };
 }
 
 export async function createMaintenanceRequest(payload: {

@@ -149,7 +149,8 @@ export async function fetchFacilitiesByProperty(
     return MOCK_FACILITIES.filter((f) => f.propertyId === propertyId);
   }
   const res = await apiClient.get<ApiSuccess<unknown>>(
-    `/properties/${propertyId}/facilities`
+    `/properties/${propertyId}/facilities`,
+    { params: { limit: 100 } }
   );
   return unwrapApiList<FacilityItem>(unwrapApiData(res));
 }

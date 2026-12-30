@@ -1,11 +1,21 @@
 import { useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { useQueries, useQueryClient } from "@tanstack/react-query";
-import { FilePlus2, LogIn, LogOut } from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import { Ban, FilePlus2, LogIn, LogOut } from "lucide-react";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import {
   Dialog,
   DialogContent,
@@ -36,8 +46,10 @@ import {
   parseStaffRequestPayload,
   useStaffModuleRequests,
 } from "@/features/staff-requests/hooks/useStaffModuleRequests";
-import { fetchContractsByProperty } from "../api/contract.api";
-import { useContractMutations } from "../hooks/useContracts";
+import {
+  useContractMutations,
+  useContractsPaginated,
+} from "../hooks/useContracts";
 import { CheckInDialog } from "../components/CheckInDialog";
 import type {
   PropertyItem,
@@ -178,6 +190,7 @@ export default function ContractsPage() {
     isLoading: isPropertiesLoading,
   } = usePropertiesList();
 
+  const assignedPropertyName = user?.assignedPropertyName ?? null;
   const properties = useMemo(() => {
     if (!isStaff) return rawProperties;
     const matched = rawProperties.filter((p) => p.id === assignedPropertyId);
@@ -185,36 +198,36 @@ export default function ContractsPage() {
     return [
       {
         id: assignedPropertyId,
-        name: user?.assignedPropertyName || `Property #${assignedPropertyId}`,
+        name: assignedPropertyName || `Property #${assignedPropertyId}`,
       } as PropertyItem,
     ];
-  }, [isStaff, rawProperties, assignedPropertyId, user?.assignedPropertyName]);
+  }, [isStaff, rawProperties, assignedPropertyId, assignedPropertyName]);
 
   const { data: customers = EMPTY_CUSTOMERS } = useCustomers();
   const {
     createContractMutation,
     checkInStayMutation,
     checkOutStayMutation,
+    terminateContractMutation,
   } = useContractMutations();
 
-  const targetPropertyIds = useMemo(() => {
-    if (isStaff) return [assignedPropertyId];
-    return properties.map((p) => p.id);
-  }, [isStaff, assignedPropertyId, properties]);
+  const [propertyFilter, setPropertyFilter] = useState<string>("ALL");
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(20);
 
-  const contractQueries = useQueries({
-    queries: targetPropertyIds.map((propId) => ({
-      queryKey: ["contracts", propId],
-      queryFn: () => fetchContractsByProperty(propId),
-      staleTime: 60 * 1000,
-    })),
-  });
+  const { data: contractPage, isLoading: isContractsLoading } =
+    useContractsPaginated({
+      propertyId: isStaff ? assignedPropertyId : propertyFilter,
+      page,
+      limit,
+    });
+  const filteredContracts = useMemo(
+    () => contractPage?.items ?? [],
+    [contractPage]
+  );
 
-  const isLoading =
-    (!isStaff && isPropertiesLoading) ||
-    contractQueries.some((q) => q.isLoading);
+  const isLoading = (!isStaff && isPropertiesLoading) || isContractsLoading;
 
-  const assignedPropertyName = user?.assignedPropertyName ?? null;
   const propertyMap = useMemo(() => {
     const map: Record<string, string> = {};
     for (const p of properties) {
@@ -226,17 +239,10 @@ export default function ContractsPage() {
     return map;
   }, [properties, isStaff, assignedPropertyId, assignedPropertyName]);
 
-  const allContracts = useMemo(() => {
-    const combined: RentalContractItem[] = [];
-    for (const q of contractQueries) {
-      if (q.data) combined.push(...q.data);
-    }
-    return combined;
-  }, [contractQueries]);
-
-  const [propertyFilter, setPropertyFilter] = useState<string>("ALL");
   const [dialogOpen, setDialogOpen] = useState(false);
   const [modalPropertyId, setModalPropertyId] = useState<string>("");
+  const [terminatingContract, setTerminatingContract] =
+    useState<RentalContractItem | null>(null);
   const [stayModal, setStayModal] = useState<{
     mode: "CHECK_IN" | "CHECK_OUT";
     contract: RentalContractItem;
@@ -258,22 +264,32 @@ export default function ContractsPage() {
     [modalUnits]
   );
 
-  const filteredContracts = useMemo(() => {
-    if (isStaff) return allContracts;
-    if (propertyFilter === "ALL") return allContracts;
-    return allContracts.filter((c) => c.propertyId === propertyFilter);
-  }, [allContracts, propertyFilter, isStaff]);
-
   const displayRows = useMemo<ContractTableRow[]>(() => {
     if (!isStaff) return filteredContracts;
 
     if (!isStaysView) {
-      const pendingRows = pendingCreateRequests.map((req) =>
-        buildSyntheticContractRow(req, "CREATE_PENDING", modalUnits, customers)
-      );
-      const rejectedRows = rejectedCreateRequests.map((req) =>
-        buildSyntheticContractRow(req, "CREATE_REJECTED", modalUnits, customers)
-      );
+      const pendingRows =
+        page === 1
+          ? pendingCreateRequests.map((req) =>
+              buildSyntheticContractRow(
+                req,
+                "CREATE_PENDING",
+                modalUnits,
+                customers
+              )
+            )
+          : [];
+      const rejectedRows =
+        page === 1
+          ? rejectedCreateRequests.map((req) =>
+              buildSyntheticContractRow(
+                req,
+                "CREATE_REJECTED",
+                modalUnits,
+                customers
+              )
+            )
+          : [];
       return [...pendingRows, ...rejectedRows, ...filteredContracts];
     }
 
@@ -318,6 +334,7 @@ export default function ContractsPage() {
   }, [
     isStaff,
     isStaysView,
+    page,
     filteredContracts,
     pendingCreateRequests,
     rejectedCreateRequests,
@@ -581,6 +598,11 @@ export default function ContractsPage() {
                   </Button>
                 );
               }
+              if (row.contractStatus === "TERMINATED") {
+                return (
+                  <StatusBadge status="TERMINATED" label="Terminated" />
+                );
+              }
               if (!row.stay) {
                 return (
                   <Button
@@ -614,7 +636,35 @@ export default function ContractsPage() {
             },
           },
         ]
-      : []),
+      : !isStaff
+        ? [
+            {
+              key: "contractActions",
+              header: "Status & Aksi",
+              className: "text-right",
+              render: (row: ContractTableRow) => (
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <StatusBadge status={row.contractStatus} />
+                  {row.contractStatus === "ACTIVE" && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                      disabled={terminateContractMutation.isPending}
+                      onClick={() => {
+                        setErrorBanner(null);
+                        setTerminatingContract(row);
+                      }}
+                    >
+                      <Ban className="mr-1.5 h-3.5 w-3.5" />
+                      Terminate
+                    </Button>
+                  )}
+                </div>
+              ),
+            },
+          ]
+        : []),
     ...(isStaff
       ? [
           {
@@ -661,7 +711,10 @@ export default function ContractsPage() {
             <select
               aria-label="Filter properti"
               value={propertyFilter}
-              onChange={(e) => setPropertyFilter(e.target.value)}
+              onChange={(e) => {
+                setPropertyFilter(e.target.value);
+                setPage(1);
+              }}
               className="h-9 rounded-lg border border-input bg-background px-3 text-sm"
             >
               <option value="ALL">Semua Properti</option>
@@ -710,6 +763,16 @@ export default function ContractsPage() {
             ? "Belum ada data masa inap (Check-In / Check-Out) tercatat."
             : "Belum ada kontrak sewa terdaftar."
         }
+        pagination={{
+          page: contractPage?.page ?? page,
+          limit: contractPage?.limit ?? limit,
+          total: contractPage?.total ?? filteredContracts.length,
+          onPageChange: setPage,
+          onLimitChange: (nextLimit) => {
+            setLimit(nextLimit);
+            setPage(1);
+          },
+        }}
       />
 
       <CheckInDialog
@@ -854,6 +917,59 @@ export default function ContractsPage() {
           </form>
         </DialogContent>
       </Dialog>
+
+      <AlertDialog
+        open={Boolean(terminatingContract)}
+        onOpenChange={(open) => {
+          if (!open && !terminateContractMutation.isPending) {
+            setTerminatingContract(null);
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Akhiri Kontrak {terminatingContract?.contractNumber}?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              Kontrak untuk Unit {terminatingContract?.unitCode} akan ditandai{" "}
+              <strong>TERMINATED</strong>, masa inap aktif akan otomatis
+              di-check-out, dan status kamar kembali <strong>AVAILABLE</strong>.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={terminateContractMutation.isPending}>
+              Batal
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={terminateContractMutation.isPending}
+              onClick={async () => {
+                if (!terminatingContract || terminateContractMutation.isPending)
+                  return;
+                try {
+                  setErrorBanner(null);
+                  await terminateContractMutation.mutateAsync(
+                    terminatingContract.id
+                  );
+                  setTerminatingContract(null);
+                } catch (err) {
+                  setErrorBanner(
+                    err instanceof Error
+                      ? err.message
+                      : "Gagal mengakhiri kontrak."
+                  );
+                  setTerminatingContract(null);
+                }
+              }}
+            >
+              {terminateContractMutation.isPending
+                ? "Memproses..."
+                : "Ya, Terminate Kontrak"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <DeleteStaffRequestDialog
         request={deletingRequest}

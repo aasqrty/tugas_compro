@@ -477,15 +477,16 @@ func (h *StaffRequestHandler) executeApprovedRequest(
 }
 
 func nextUniqueCustomerCode(tx *sqlx.Tx, tenantID int64, seqHint *int64) string {
-	for {
-		*seqHint++
-		candidate := fmt.Sprintf("CUST-%04d", *seqHint)
-		var exists int
-		_ = tx.Get(&exists, `SELECT COUNT(1) FROM dbo.Customer WHERE TenantId = @p1 AND CustomerCode = @p2`, tenantID, candidate)
-		if exists == 0 {
-			return candidate
-		}
-	}
+	code := nextUniqueCode(
+		tx,
+		`SELECT COUNT(1) FROM dbo.Customer WHERE TenantId = @p1 AND CustomerCode = @p2`,
+		tenantID,
+		"CUST-",
+		4,
+		*seqHint,
+	)
+	*seqHint++
+	return code
 }
 
 func (h *StaffRequestHandler) execCustomer(tx *sqlx.Tx, tenantID, adminID int64, payloadJSON string) error {
@@ -707,7 +708,14 @@ func (h *StaffRequestHandler) execContract(tx *sqlx.Tx, tenantID, adminID, prope
 
 	var maxContractID int64
 	_ = tx.Get(&maxContractID, `SELECT COALESCE(MAX(ContractId), 0) FROM dbo.RentalContract WHERE TenantId = @p1`, tenantID)
-	contractNumber := fmt.Sprintf("CTR-%s-%04d", time.Now().Format("200601"), maxContractID+1)
+	contractNumber := nextUniqueCode(
+		tx,
+		`SELECT COUNT(1) FROM dbo.RentalContract WHERE TenantId = @p1 AND ContractNumber = @p2`,
+		tenantID,
+		fmt.Sprintf("CTR-%s-", time.Now().Format("200601")),
+		4,
+		maxContractID,
+	)
 
 	var contractID int64
 	if err := tx.Get(&contractID, `
@@ -1030,7 +1038,14 @@ func (h *StaffRequestHandler) execComplaint(tx *sqlx.Tx, tenantID, adminID, prop
 
 	var maxCompID int64
 	_ = tx.Get(&maxCompID, `SELECT COALESCE(MAX(ComplaintId), 0) FROM dbo.Complaint WHERE TenantId = @p1`, tenantID)
-	compNumber := fmt.Sprintf("CMP-%s-%04d", time.Now().Format("200601"), maxCompID+1)
+	compNumber := nextUniqueCode(
+		tx,
+		`SELECT COUNT(1) FROM dbo.Complaint WHERE TenantId = @p1 AND ComplaintNumber = @p2`,
+		tenantID,
+		fmt.Sprintf("CMP-%s-", time.Now().Format("200601")),
+		4,
+		maxCompID,
+	)
 
 	_, err := tx.Exec(`
 		INSERT INTO dbo.Complaint (
@@ -1151,7 +1166,14 @@ func (h *StaffRequestHandler) execMaintenance(
 
 	var maxReqID int64
 	_ = tx.Get(&maxReqID, `SELECT COALESCE(MAX(RequestId), 0) FROM dbo.MaintenanceRequest WHERE TenantId = @p1`, tenantID)
-	reqNumber := fmt.Sprintf("MNT-%s-%04d", time.Now().Format("200601"), maxReqID+1)
+	reqNumber := nextUniqueCode(
+		tx,
+		`SELECT COUNT(1) FROM dbo.MaintenanceRequest WHERE TenantId = @p1 AND RequestNumber = @p2`,
+		tenantID,
+		fmt.Sprintf("MNT-%s-", time.Now().Format("200601")),
+		4,
+		maxReqID,
+	)
 
 	_, err := tx.Exec(`
 		INSERT INTO dbo.MaintenanceRequest (

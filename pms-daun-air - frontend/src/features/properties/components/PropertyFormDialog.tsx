@@ -82,9 +82,7 @@ function PropertyFormBody({
   const [name, setName] = useState(editingProperty?.name ?? "");
   const [selectedTypeId, setSelectedTypeId] = useState(initialTypeId);
   const [city, setCity] = useState(editingProperty?.city ?? "");
-  const [totalFloors, setTotalFloors] = useState(
-    editingProperty?.totalFloors ?? 1
-  );
+  const computedFloors = editingProperty?.totalFloors ?? 1;
   const [address, setAddress] = useState(editingProperty?.address ?? "");
   const [formError, setFormError] = useState<string | null>(null);
 
@@ -96,14 +94,9 @@ function PropertyFormBody({
     const cleanName = name.trim();
     const cleanCity = city.trim();
     const cleanAddress = address.trim();
-    const parsedFloors = Number(totalFloors);
 
     if (!cleanCode || !cleanName || !cleanCity || !cleanAddress) {
       setFormError("Kode properti, nama, kota, dan alamat wajib diisi.");
-      return;
-    }
-    if (!Number.isFinite(parsedFloors) || parsedFloors < 1) {
-      setFormError("Jumlah lantai minimal 1.");
       return;
     }
 
@@ -122,7 +115,7 @@ function PropertyFormBody({
           propertyTypeName:
             chosenType?.typeName ?? editingProperty.propertyTypeName,
           city: cleanCity,
-          totalFloors: Math.floor(parsedFloors),
+          totalFloors: Math.max(1, Math.floor(computedFloors)),
           address: cleanAddress,
         };
         await onSubmitForm(updatePayload);
@@ -133,7 +126,7 @@ function PropertyFormBody({
           propertyTypeId: numericTypeId,
           propertyTypeName: chosenType?.typeName,
           city: cleanCity,
-          totalFloors: Math.floor(parsedFloors),
+          totalFloors: 1,
           address: cleanAddress,
         };
         await onSubmitForm(createPayload);
@@ -207,14 +200,18 @@ function PropertyFormBody({
         </div>
 
         <div className="space-y-1.5">
-          <Label htmlFor="propFormFloors">Total Floors</Label>
+          <Label htmlFor="propFormFloors">Total Floors (Info)</Label>
           <Input
             id="propFormFloors"
-            type="number"
-            min={1}
-            value={totalFloors}
-            onChange={(e) => setTotalFloors(Number(e.target.value))}
-            required
+            type="text"
+            readOnly
+            disabled
+            value={
+              editingProperty
+                ? `${editingProperty.totalFloors} Lantai (otomatis dari gedung)`
+                : "Otomatis dari gedung"
+            }
+            className="bg-muted/50 text-muted-foreground"
           />
         </div>
       </div>

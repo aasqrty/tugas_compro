@@ -12,7 +12,6 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import { Textarea } from "@/components/ui/textarea";
 import {
   unitFormSchema,
   type UnitFormValues,
@@ -300,11 +299,6 @@ export function UnitFormDialog({
                 <option value="MAINTENANCE">MAINTENANCE</option>
               </select>
             </div>
-          </div>
-
-          <div className="space-y-1.5">
-            <Label htmlFor="notes">Catatan Unit</Label>
-            <Textarea id="notes" rows={2} {...register("notes")} />
           </div>
 
           <DialogFooter>

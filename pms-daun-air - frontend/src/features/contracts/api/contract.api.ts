@@ -1,4 +1,8 @@
-import apiClient, { unwrapApiData, unwrapApiList } from "@/lib/axios";
+import apiClient, {
+  unwrapApiData,
+  unwrapApiList,
+  unwrapApiResponse,
+} from "@/lib/axios";
 import type { ApiSuccess } from "@/types/api";
 import {
   fetchUnitsByProperty,
@@ -12,6 +16,13 @@ import type {
   CreateContractPayload,
   RentalContractItem,
 } from "../types/contract.types";
+
+export interface PaginatedContractsResult {
+  items: RentalContractItem[];
+  total: number;
+  page: number;
+  limit: number;
+}
 
 let MOCK_CONTRACTS: RentalContractItem[] = [
   {
@@ -46,19 +57,72 @@ let MOCK_CONTRACTS: RentalContractItem[] = [
 const isMock = () => import.meta.env.VITE_USE_MOCK === "true";
 
 export async function fetchContractsByProperty(
-  propertyId: string
+  propertyId?: string
 ): Promise<RentalContractItem[]> {
   if (isMock()) {
     await new Promise((r) => setTimeout(r, 200));
+    if (!propertyId || propertyId === "ALL") return [...MOCK_CONTRACTS];
     return MOCK_CONTRACTS.filter((c) => c.propertyId === propertyId);
   }
+  const params: Record<string, string | number> = { limit: 100 };
+  if (propertyId && propertyId !== "ALL") {
+    params.propertyId = propertyId;
+  }
   const res = await apiClient.get<ApiSuccess<unknown>>("/contracts", {
-    params: { propertyId },
+    params,
   });
   return unwrapApiList<RentalContractItem>(unwrapApiData(res)).map((item) => ({
     ...item,
     members: Array.isArray(item.members) ? item.members : [],
   }));
+}
+
+export async function fetchContractsPaginated(options: {
+  propertyId?: string;
+  page?: number;
+  limit?: number;
+  search?: string;
+}): Promise<PaginatedContractsResult> {
+  const page = options.page ?? 1;
+  const limit = options.limit ?? 20;
+
+  if (isMock()) {
+    await new Promise((r) => setTimeout(r, 200));
+    const filtered = MOCK_CONTRACTS.filter(
+      (c) =>
+        !options.propertyId ||
+        options.propertyId === "ALL" ||
+        c.propertyId === options.propertyId
+    );
+    const start = (page - 1) * limit;
+    return {
+      items: filtered.slice(start, start + limit),
+      total: filtered.length,
+      page,
+      limit,
+    };
+  }
+
+  const params: Record<string, string | number> = { page, limit };
+  if (options.propertyId && options.propertyId !== "ALL") {
+    params.propertyId = options.propertyId;
+  }
+  if (options.search?.trim()) params.search = options.search.trim();
+
+  const res = await apiClient.get<ApiSuccess<unknown>>("/contracts", {
+    params,
+  });
+  const { data, meta } = unwrapApiResponse(res);
+  const items = unwrapApiList<RentalContractItem>(data).map((item) => ({
+    ...item,
+    members: Array.isArray(item.members) ? item.members : [],
+  }));
+  return {
+    items,
+    total: meta?.total ?? items.length,
+    page: meta?.page ?? page,
+    limit: meta?.limit ?? limit,
+  };
 }
 
 export async function createRentalContract(
@@ -269,4 +333,42 @@ export async function recordStayCheckOut(
   await apiClient.patch<ApiSuccess<unknown>>(`/stays/${stayId}/check-out`, {
     checkOutDate,
   });
+}
+
+export async function terminateRentalContract(
+  contractId: string
+): Promise<void> {
+  if (isMock()) {
+    await new Promise((r) => setTimeout(r, 200));
+    const target = MOCK_CONTRACTS.find((c) => c.id === contractId);
+    const today = new Date().toISOString().slice(0, 10);
+    MOCK_CONTRACTS = MOCK_CONTRACTS.map((c) => {
+      if (c.id !== contractId) return c;
+      return {
+        ...c,
+        contractStatus: "TERMINATED",
+        stay: c.stay
+          ? {
+              ...c.stay,
+              checkOutDate: c.stay.checkOutDate ?? today,
+              stayStatus: "CHECKED_OUT",
+            }
+          : undefined,
+      };
+    });
+    if (target) {
+      await updateUnit({
+        id: target.unitId,
+        status: "AVAILABLE",
+        notes: "Unit tersedia pasca terminasi kontrak",
+      });
+      for (const member of target.members) {
+        syncCustomerUnitMock(member.customerId, undefined);
+      }
+    }
+    return;
+  }
+  await apiClient.post<ApiSuccess<unknown>>(
+    `/contracts/${contractId}/terminate`
+  );
 }

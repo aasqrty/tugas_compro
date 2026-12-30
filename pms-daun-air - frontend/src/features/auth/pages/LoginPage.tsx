@@ -67,34 +67,6 @@ export default function LoginPage() {
             <span>Authorized personnel only</span>
           </div>
 
-          {import.meta.env.VITE_USE_MOCK === "true" && (
-            <div className="mt-6 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-4 text-xs text-[#64748B]">
-              <p className="mb-2 font-semibold text-[#0F172A]">
-                Akun Demo (Mock Mode)
-              </p>
-              <div className="space-y-1">
-                <p>
-                  <span className="font-medium text-[#0F172A]">Super Admin:</span>{" "}
-                  superadmin@daunair.test
-                </p>
-                <p>
-                  <span className="font-medium text-[#0F172A]">Property Admin:</span>{" "}
-                  propertyadmin@daunair.test
-                </p>
-                <p>
-                  <span className="font-medium text-[#0F172A]">Operational Staff:</span>{" "}
-                  staff@daunair.test
-                </p>
-              </div>
-              <p className="mt-2.5 border-t border-[#E2E8F0] pt-2">
-                Password semua akun:{" "}
-                <code className="rounded bg-[#DCFCE7] px-1.5 py-0.5 font-mono font-semibold text-[#166534]">
-                  Admin123!
-                </code>
-              </p>
-            </div>
-          )}
-
           {/* Footer */}
           <p className="mt-12 text-[13px] text-[#64748B]">
             &copy; {new Date().getFullYear()} Daun Air Corp.

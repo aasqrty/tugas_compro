@@ -11,6 +11,7 @@ export interface MaintenanceRequestItem {
   id: string;
   requestNumber: string;
   propertyId: string;
+  propertyName?: string;
   facilityId: string;
   facilityName: string;
   unitCode: string | null;

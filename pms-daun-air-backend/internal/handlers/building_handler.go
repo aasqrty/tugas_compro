@@ -245,9 +245,16 @@ func (h *BuildingHandler) Create(c fiber.Ctx) error {
 		code = strings.TrimSpace(req.Code)
 	}
 	if code == "" && name != "" {
-		var count int
+		var count int64
 		_ = h.DB.Get(&count, `SELECT COUNT(1) FROM dbo.Building WHERE PropertyId = @p1 AND TenantId = @p2`, propertyID, tenantID)
-		code = fmt.Sprintf("BLD-%03d", count+1)
+		code = nextUniqueCode(
+			h.DB,
+			`SELECT COUNT(1) FROM dbo.Building WHERE PropertyId = @p1 AND BuildingCode = @p2`,
+			propertyID,
+			"BLD-",
+			3,
+			count,
+		)
 	}
 
 	floors := int(req.FloorCount)

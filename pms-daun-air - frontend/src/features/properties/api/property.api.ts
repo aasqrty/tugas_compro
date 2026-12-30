@@ -240,7 +240,9 @@ export async function fetchProperties(): Promise<PropertyItem[]> {
     await new Promise((r) => setTimeout(r, 150));
     return [...MOCK_PROPERTIES];
   }
-  const res = await apiClient.get<ApiSuccess<unknown>>("/properties");
+  const res = await apiClient.get<ApiSuccess<unknown>>("/properties", {
+    params: { limit: 100 },
+  });
   return unwrapApiList<PropertyItem>(unwrapApiData(res));
 }
 
@@ -323,7 +325,7 @@ export async function fetchDeletedProperties(): Promise<PropertyItem[]> {
     return [...MOCK_DELETED_PROPERTIES];
   }
   const res = await apiClient.get<ApiSuccess<unknown>>("/properties", {
-    params: { deleted: true },
+    params: { deleted: true, limit: 100 },
   });
   return unwrapApiList<PropertyItem>(unwrapApiData(res));
 }
@@ -365,7 +367,8 @@ export async function fetchBuildingsByProperty(
     return MOCK_BUILDINGS.filter((b) => b.propertyId === propertyId);
   }
   const res = await apiClient.get<ApiSuccess<unknown>>(
-    `/properties/${propertyId}/buildings`
+    `/properties/${propertyId}/buildings`,
+    { params: { limit: 100 } }
   );
   return unwrapApiList<BuildingItem>(unwrapApiData(res));
 }
@@ -551,7 +554,8 @@ export async function fetchUnitsByProperty(
     return MOCK_UNITS.filter((u) => u.propertyId === propertyId);
   }
   const res = await apiClient.get<ApiSuccess<unknown>>(
-    `/properties/${propertyId}/units`
+    `/properties/${propertyId}/units`,
+    { params: { limit: 100 } }
   );
   return unwrapApiList<UnitItem>(unwrapApiData(res));
 }

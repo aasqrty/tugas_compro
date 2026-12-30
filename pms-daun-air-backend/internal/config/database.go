@@ -2,6 +2,8 @@ package config
 
 import (
 	"log"
+	"os"
+	"strings"
 
 	"github.com/jmoiron/sqlx"
 	_ "github.com/microsoft/go-mssqldb"
@@ -28,13 +30,24 @@ func EnsureDefaultAdmin(db *sqlx.DB) {
 		return
 	}
 
+	adminEmail := strings.TrimSpace(strings.ToLower(os.Getenv("ADMIN_INITIAL_EMAIL")))
+	if adminEmail == "" {
+		adminEmail = "admin@daunair.corp"
+	}
+
 	var count int
-	_ = db.Get(&count, `SELECT COUNT(1) FROM dbo.[User] WHERE TenantId = @p1 AND Email = @p2`, tenantID, "admin@daunair.corp")
+	_ = db.Get(&count, `SELECT COUNT(1) FROM dbo.[User] WHERE TenantId = @p1 AND LOWER(Email) = @p2`, tenantID, adminEmail)
 	if count > 0 {
 		return
 	}
 
-	hash, err := bcrypt.GenerateFromPassword([]byte("Admin123!"), 12)
+	initialPassword := strings.TrimSpace(os.Getenv("ADMIN_INITIAL_PASSWORD"))
+	if initialPassword == "" {
+		log.Printf("Info: Akun %s belum ada dan ADMIN_INITIAL_PASSWORD tidak diset; melewati pembuatan admin otomatis.", adminEmail)
+		return
+	}
+
+	hash, err := bcrypt.GenerateFromPassword([]byte(initialPassword), 12)
 	if err != nil {
 		log.Printf("Gagal generate hash admin: %v", err)
 		return
@@ -45,7 +58,7 @@ func EnsureDefaultAdmin(db *sqlx.DB) {
 		INSERT INTO dbo.[User] (TenantId, Username, Email, PasswordHash, Status)
 		OUTPUT INSERTED.UserId
 		VALUES (@p1, @p2, @p3, @p4, 'ACTIVE')
-	`, tenantID, "Admin Daun Air", "admin@daunair.corp", string(hash))
+	`, tenantID, "Admin Daun Air", adminEmail, string(hash))
 	if err != nil {
 		log.Printf("Gagal membuat akun default admin: %v", err)
 		return
@@ -60,7 +73,7 @@ func EnsureDefaultAdmin(db *sqlx.DB) {
 		return
 	}
 
-	log.Println("Akun default ADMIN berhasil dibuat: admin@daunair.corp / Admin123!")
+	log.Printf("Akun default ADMIN berhasil diinisialisasi untuk %s", adminEmail)
 }
 
 func ensureSchemaExtensions(db *sqlx.DB) {

@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { FilePlus2, ListPlus, Printer, Send } from "lucide-react";
+import { useMemo, useState } from "react";
+import { CreditCard, FilePlus2, ListPlus, Printer, Send } from "lucide-react";
 import {
   Card,
   CardContent,
@@ -23,21 +23,68 @@ import { DataTable, type ColumnDef } from "@/components/ui/DataTable";
 import { formatDateID } from "@/lib/date";
 import { formatRupiah } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth-store";
+import { usePropertiesList } from "@/features/properties/hooks/useProperties";
 import { useContracts } from "@/features/contracts/hooks/useContracts";
-import { useInvoiceMutations, useInvoices } from "../hooks/useInvoices";
+import {
+  useInvoiceMutations,
+  useInvoicesPaginated,
+} from "../hooks/useInvoices";
 import type { InvoiceItem } from "../types/invoice.types";
 import { printInvoicePdf } from "../utils/printInvoicePdf";
+
+function getInvoiceRemaining(inv: InvoiceItem): number {
+  if (typeof inv.balanceAmount === "number") {
+    return Math.max(0, inv.balanceAmount);
+  }
+  const paid = typeof inv.paidAmount === "number" ? inv.paidAmount : 0;
+  return Math.max(0, inv.totalAmount - paid);
+}
 
 export default function InvoicesPage() {
   const activePropertyId = useAuthStore(
     (state) => state.activePropertyId ?? "1"
   );
-  const { data: invoices = [], isLoading } = useInvoices();
-  const { data: contracts = [] } = useContracts();
-  const { createDraftMutation, addItemMutation, issueMutation } =
-    useInvoiceMutations();
+  const { data: properties = [] } = usePropertiesList();
+
+  const [propertyFilter, setPropertyFilter] = useState<string>("ALL");
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(20);
+
+  const { data: invoicePage, isLoading } = useInvoicesPaginated({
+    propertyId: propertyFilter,
+    page,
+    limit,
+  });
+  const invoices = invoicePage?.items ?? [];
+
+  const propertyMap = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const p of properties) {
+      map[p.id] = p.name;
+    }
+    return map;
+  }, [properties]);
+
+  const {
+    createDraftMutation,
+    addItemMutation,
+    issueMutation,
+    recordPaymentMutation,
+  } = useInvoiceMutations();
 
   const [createOpen, setCreateOpen] = useState(false);
+  const [modalPropertyId, setModalPropertyId] = useState("");
+  const resolvedModalPropertyId =
+    modalPropertyId ||
+    (propertyFilter !== "ALL"
+      ? propertyFilter
+      : properties[0]?.id ?? activePropertyId);
+  const { data: modalContracts = [] } = useContracts(resolvedModalPropertyId);
+  const activeContracts = useMemo(
+    () => modalContracts.filter((c) => c.contractStatus === "ACTIVE"),
+    [modalContracts]
+  );
+
   const [selectedContractId, setSelectedContractId] = useState("");
   const [invoiceDate, setInvoiceDate] = useState(
     new Date().toISOString().slice(0, 10)
@@ -51,12 +98,20 @@ export default function InvoicesPage() {
   const [itemPriceInput, setItemPriceInput] = useState("0");
   const [detailError, setDetailError] = useState<string | null>(null);
 
+  const [paymentInvoice, setPaymentInvoice] = useState<InvoiceItem | null>(
+    null
+  );
+  const [paymentAmountInput, setPaymentAmountInput] = useState("");
+  const [paymentRefInput, setPaymentRefInput] = useState("");
+  const [paymentError, setPaymentError] = useState<string | null>(null);
+
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const handleCreateModalChange = (nextOpen: boolean) => {
     setCreateOpen(nextOpen);
     setCreateError(null);
     if (!nextOpen) {
+      setSelectedContractId("");
       setInvoiceDate(new Date().toISOString().slice(0, 10));
       setDueDate("");
     }
@@ -72,16 +127,29 @@ export default function InvoicesPage() {
     }
   };
 
+  const handlePaymentModalChange = (nextOpen: boolean) => {
+    if (!nextOpen && !recordPaymentMutation.isPending) {
+      setPaymentInvoice(null);
+      setPaymentAmountInput("");
+      setPaymentRefInput("");
+      setPaymentError(null);
+    }
+  };
+
   const activeInvoice = detailInvoice
     ? invoices.find((i) => i.id === detailInvoice.id) ?? detailInvoice
+    : null;
+
+  const activePaymentInvoice = paymentInvoice
+    ? invoices.find((i) => i.id === paymentInvoice.id) ?? paymentInvoice
     : null;
 
   const handleCreateDraft = async (e: React.FormEvent) => {
     e.preventDefault();
     if (createDraftMutation.isPending) return;
-    const contract = contracts.find((c) => c.id === selectedContractId);
+    const contract = activeContracts.find((c) => c.id === selectedContractId);
     if (!contract) {
-      const msg = "Pilih kontrak sewa terlebih dahulu.";
+      const msg = "Pilih kontrak sewa aktif terlebih dahulu.";
       setCreateError(msg);
       setErrorBanner(msg);
       return;
@@ -98,7 +166,7 @@ export default function InvoicesPage() {
       const members = contract.members ?? [];
       const primary = members.find((m) => m.isPrimary) ?? members[0];
       await createDraftMutation.mutateAsync({
-        propertyId: activePropertyId,
+        propertyId: contract.propertyId || resolvedModalPropertyId,
         contractId: contract.id,
         contractNumber: contract.contractNumber,
         customerName: primary?.customerName ?? "Penghuni",
@@ -175,6 +243,53 @@ export default function InvoicesPage() {
     }
   };
 
+  const openPaymentModal = (invoice: InvoiceItem) => {
+    const remaining = getInvoiceRemaining(invoice);
+    setErrorBanner(null);
+    setPaymentError(null);
+    setPaymentInvoice(invoice);
+    setPaymentAmountInput(remaining > 0 ? String(remaining) : "");
+    setPaymentRefInput("");
+  };
+
+  const handleRecordPayment = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activePaymentInvoice || recordPaymentMutation.isPending) return;
+
+    const remaining = getInvoiceRemaining(activePaymentInvoice);
+    const parsedAmount =
+      paymentAmountInput.trim() === "" ? NaN : Number(paymentAmountInput);
+
+    if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+      setPaymentError("Nominal pembayaran harus lebih besar dari Rp 0.");
+      return;
+    }
+    if (parsedAmount > remaining + 0.01) {
+      setPaymentError(
+        `Nominal pembayaran melebihi sisa tagihan (${formatRupiah(remaining)}).`
+      );
+      return;
+    }
+
+    try {
+      setErrorBanner(null);
+      setPaymentError(null);
+      await recordPaymentMutation.mutateAsync({
+        invoiceId: activePaymentInvoice.id,
+        amount: parsedAmount,
+        referenceNo: paymentRefInput.trim() || undefined,
+      });
+      setPaymentInvoice(null);
+      setPaymentAmountInput("");
+      setPaymentRefInput("");
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Gagal mencatat pembayaran.";
+      setPaymentError(msg);
+      setErrorBanner(msg);
+    }
+  };
+
   const columns: ColumnDef<InvoiceItem>[] = [
     {
       key: "invoiceNumber",
@@ -183,7 +298,10 @@ export default function InvoicesPage() {
         <div>
           <p className="font-semibold">{row.invoiceNumber}</p>
           <p className="text-xs text-muted-foreground">
-            {row.contractNumber} • Unit {row.unitCode}
+            {row.contractNumber || "-"} • Unit {row.unitCode || "-"}
+            {row.propertyId && propertyMap[row.propertyId]
+              ? ` • ${propertyMap[row.propertyId]}`
+              : ""}
           </p>
         </div>
       ),
@@ -208,14 +326,25 @@ export default function InvoicesPage() {
     {
       key: "totalAmount",
       header: "Total Tagihan",
-      render: (row) => (
-        <div>
-          <p className="font-semibold">{formatRupiah(row.totalAmount)}</p>
-          <p className="text-xs text-muted-foreground">
-            {(row.items ?? []).length} baris rincian
-          </p>
-        </div>
-      ),
+      render: (row) => {
+        const paid = row.paidAmount ?? 0;
+        const remaining = getInvoiceRemaining(row);
+        return (
+          <div>
+            <p className="font-semibold">{formatRupiah(row.totalAmount)}</p>
+            {row.status !== "DRAFT" && paid > 0 ? (
+              <p className="text-xs text-emerald-700">
+                Terbayar: {formatRupiah(paid)}
+                {remaining > 0 ? ` • Sisa: ${formatRupiah(remaining)}` : ""}
+              </p>
+            ) : (
+              <p className="text-xs text-muted-foreground">
+                {(row.items ?? []).length} baris rincian
+              </p>
+            )}
+          </div>
+        );
+      },
     },
     {
       key: "status",
@@ -226,41 +355,59 @@ export default function InvoicesPage() {
       key: "actions",
       header: "Aksi",
       className: "text-right",
-      render: (row) => (
-        <div className="flex flex-wrap justify-end gap-1.5">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => {
-              setErrorBanner(null);
-              setDetailError(null);
-              setDetailInvoice(row);
-            }}
-          >
-            <ListPlus className="mr-1.5 h-3.5 w-3.5" />
-            Rincian ({(row.items ?? []).length})
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => printInvoicePdf(row)}
-            title="Cetak atau simpan invoice sebagai PDF"
-          >
-            <Printer className="mr-1.5 h-3.5 w-3.5" />
-            Cetak PDF
-          </Button>
-          {row.status === "DRAFT" && (
+      render: (row) => {
+        const remaining = getInvoiceRemaining(row);
+        const canPay =
+          (row.status === "ISSUED" || row.status === "OVERDUE") &&
+          remaining > 0;
+
+        return (
+          <div className="flex flex-wrap justify-end gap-1.5">
             <Button
+              variant="outline"
               size="sm"
-              onClick={() => handleIssue(row)}
-              disabled={issueMutation.isPending}
+              onClick={() => {
+                setErrorBanner(null);
+                setDetailError(null);
+                setDetailInvoice(row);
+              }}
             >
-              <Send className="mr-1.5 h-3.5 w-3.5" />
-              Issue Invoice
+              <ListPlus className="mr-1.5 h-3.5 w-3.5" />
+              Rincian ({(row.items ?? []).length})
             </Button>
-          )}
-        </div>
-      ),
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => printInvoicePdf(row)}
+              title="Cetak atau simpan invoice sebagai PDF"
+            >
+              <Printer className="mr-1.5 h-3.5 w-3.5" />
+              Cetak PDF
+            </Button>
+            {row.status === "DRAFT" && (
+              <Button
+                size="sm"
+                onClick={() => handleIssue(row)}
+                disabled={issueMutation.isPending}
+              >
+                <Send className="mr-1.5 h-3.5 w-3.5" />
+                Issue Invoice
+              </Button>
+            )}
+            {canPay && (
+              <Button
+                size="sm"
+                onClick={() => openPaymentModal(row)}
+                disabled={recordPaymentMutation.isPending}
+                className="bg-[#166534] text-white hover:bg-[#15803D]"
+              >
+                <CreditCard className="mr-1.5 h-3.5 w-3.5" />
+                Catat Pembayaran
+              </Button>
+            )}
+          </div>
+        );
+      },
     },
   ];
 
@@ -272,21 +419,45 @@ export default function InvoicesPage() {
             Billing & Invoices
           </h1>
           <p className="text-sm text-muted-foreground">
-            Pembuatan draft tagihan bulanan, pengisian rincian item, dan
-            penerbitan tagihan (DRAFT &rarr; ISSUED).
+            Pembuatan draft tagihan, penerbitan invoice, serta pencatatan
+            pembayaran penghuni.
           </p>
         </div>
 
-        <Button
-          onClick={() => {
-            setErrorBanner(null);
-            setSelectedContractId(contracts[0]?.id ?? "");
-            setCreateOpen(true);
-          }}
-        >
-          <FilePlus2 className="mr-1.5 h-4 w-4" />
-          Create Invoice
-        </Button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <select
+            aria-label="Filter properti tagihan"
+            value={propertyFilter}
+            onChange={(e) => {
+              setPropertyFilter(e.target.value);
+              setPage(1);
+            }}
+            className="h-9 rounded-lg border border-input bg-background px-3 text-sm"
+          >
+            <option value="ALL">Semua Properti</option>
+            {properties.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+
+          <Button
+            onClick={() => {
+              setErrorBanner(null);
+              const nextProp =
+                propertyFilter !== "ALL"
+                  ? propertyFilter
+                  : properties[0]?.id ?? activePropertyId;
+              setModalPropertyId(nextProp);
+              setSelectedContractId("");
+              setCreateOpen(true);
+            }}
+          >
+            <FilePlus2 className="mr-1.5 h-4 w-4" />
+            Create Invoice
+          </Button>
+        </div>
       </div>
 
       {errorBanner && (
@@ -301,6 +472,16 @@ export default function InvoicesPage() {
         keyExtractor={(row) => row.id}
         isLoading={isLoading}
         emptyMessage="Belum ada data tagihan."
+        pagination={{
+          page: invoicePage?.page ?? page,
+          limit: invoicePage?.limit ?? limit,
+          total: invoicePage?.total ?? invoices.length,
+          onPageChange: setPage,
+          onLimitChange: (nextLimit) => {
+            setLimit(nextLimit);
+            setPage(1);
+          },
+        }}
       />
 
       {/* Modal Create Draft Invoice */}
@@ -319,6 +500,26 @@ export default function InvoicesPage() {
                 {createError}
               </div>
             )}
+            {properties.length > 0 && (
+              <div className="space-y-1.5">
+                <Label htmlFor="invoicePropertySelect">Properti</Label>
+                <select
+                  id="invoicePropertySelect"
+                  value={resolvedModalPropertyId}
+                  onChange={(e) => {
+                    setModalPropertyId(e.target.value);
+                    setSelectedContractId("");
+                  }}
+                  className="flex h-8 w-full rounded-lg border border-input bg-background px-2.5 text-sm outline-none"
+                >
+                  {properties.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.propertyCode ? `${p.propertyCode} — ${p.name}` : p.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
             <div className="space-y-1.5">
               <Label htmlFor="contractSelect">Kontrak Sewa Aktif</Label>
               <select
@@ -328,7 +529,7 @@ export default function InvoicesPage() {
                 className="flex h-8 w-full rounded-lg border border-input bg-background px-2.5 text-sm outline-none"
               >
                 <option value="">-- Pilih Kontrak --</option>
-                {contracts.map((c) => (
+                {activeContracts.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.contractNumber} — Unit {c.unitCode}
                   </option>
@@ -371,6 +572,113 @@ export default function InvoicesPage() {
               </Button>
             </DialogFooter>
           </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal Catat Pembayaran */}
+      <Dialog
+        open={Boolean(activePaymentInvoice)}
+        onOpenChange={handlePaymentModalChange}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              Catat Pembayaran — {activePaymentInvoice?.invoiceNumber}
+            </DialogTitle>
+            <DialogDescription>
+              Penghuni: {activePaymentInvoice?.customerName} • Unit{" "}
+              {activePaymentInvoice?.unitCode || "-"}
+            </DialogDescription>
+          </DialogHeader>
+
+          {activePaymentInvoice && (
+            <form onSubmit={handleRecordPayment} className="space-y-4">
+              {paymentError && (
+                <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                  {paymentError}
+                </div>
+              )}
+
+              <div className="grid grid-cols-3 gap-2 rounded-lg border bg-muted/30 p-3 text-xs">
+                <div>
+                  <p className="text-muted-foreground">Total Tagihan</p>
+                  <p className="font-semibold text-foreground">
+                    {formatRupiah(activePaymentInvoice.totalAmount)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-muted-foreground">Sudah Dibayar</p>
+                  <p className="font-semibold text-emerald-700">
+                    {formatRupiah(activePaymentInvoice.paidAmount ?? 0)}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-muted-foreground">Sisa Tagihan</p>
+                  <p className="font-semibold text-amber-700">
+                    {formatRupiah(getInvoiceRemaining(activePaymentInvoice))}
+                  </p>
+                </div>
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <Label htmlFor="paymentAmount">Nominal Pembayaran (Rp)</Label>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setPaymentAmountInput(
+                        String(getInvoiceRemaining(activePaymentInvoice))
+                      )
+                    }
+                    className="text-xs font-medium text-[#166534] hover:underline"
+                  >
+                    Lunasi Penuh
+                  </button>
+                </div>
+                <Input
+                  id="paymentAmount"
+                  type="number"
+                  min={1}
+                  step="any"
+                  value={paymentAmountInput}
+                  onChange={(e) => setPaymentAmountInput(e.target.value)}
+                  required
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <Label htmlFor="paymentRef">
+                  Nomor Referensi / Catatan (Opsional)
+                </Label>
+                <Input
+                  id="paymentRef"
+                  placeholder="Misal: TRF-BCA-20261230"
+                  value={paymentRefInput}
+                  onChange={(e) => setPaymentRefInput(e.target.value)}
+                />
+              </div>
+
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => handlePaymentModalChange(false)}
+                  disabled={recordPaymentMutation.isPending}
+                >
+                  Batal
+                </Button>
+                <Button
+                  type="submit"
+                  disabled={recordPaymentMutation.isPending}
+                  className="bg-[#166534] text-white hover:bg-[#15803D]"
+                >
+                  {recordPaymentMutation.isPending
+                    ? "Menyimpan..."
+                    : "Simpan Pembayaran"}
+                </Button>
+              </DialogFooter>
+            </form>
+          )}
         </DialogContent>
       </Dialog>
 

@@ -1,6 +1,17 @@
-import apiClient, { unwrapApiData, unwrapApiList } from "@/lib/axios";
+import apiClient, {
+  unwrapApiData,
+  unwrapApiList,
+  unwrapApiResponse,
+} from "@/lib/axios";
 import type { ApiSuccess } from "@/types/api";
 import type { InvoiceItem } from "../types/invoice.types";
+
+export interface PaginatedInvoicesResult {
+  items: InvoiceItem[];
+  total: number;
+  page: number;
+  limit: number;
+}
 
 let MOCK_INVOICES: InvoiceItem[] = [
   {
@@ -44,19 +55,73 @@ let MOCK_INVOICES: InvoiceItem[] = [
 const isMock = () => import.meta.env.VITE_USE_MOCK === "true";
 
 export async function fetchInvoicesByProperty(
-  propertyId: string
+  propertyId?: string
 ): Promise<InvoiceItem[]> {
   if (isMock()) {
     await new Promise((r) => setTimeout(r, 200));
+    if (!propertyId || propertyId === "ALL") return [...MOCK_INVOICES];
     return MOCK_INVOICES.filter((i) => i.propertyId === propertyId);
   }
+  const params: Record<string, string | number> = { limit: 100 };
+  if (propertyId && propertyId !== "ALL") {
+    params.propertyId = propertyId;
+  }
   const res = await apiClient.get<ApiSuccess<unknown>>("/invoices", {
-    params: { propertyId },
+    params,
   });
   return unwrapApiList<InvoiceItem>(unwrapApiData(res)).map((inv) => ({
     ...inv,
     items: Array.isArray(inv.items) ? inv.items : [],
   }));
+}
+
+export async function fetchInvoicesPaginated(options: {
+  propertyId?: string;
+  page?: number;
+  limit?: number;
+  search?: string;
+  status?: string;
+}): Promise<PaginatedInvoicesResult> {
+  const page = options.page ?? 1;
+  const limit = options.limit ?? 20;
+
+  if (isMock()) {
+    await new Promise((r) => setTimeout(r, 200));
+    const filtered = MOCK_INVOICES.filter(
+      (i) =>
+        (!options.propertyId ||
+          options.propertyId === "ALL" ||
+          i.propertyId === options.propertyId) &&
+        (!options.status || i.status === options.status)
+    );
+    const start = (page - 1) * limit;
+    return {
+      items: filtered.slice(start, start + limit),
+      total: filtered.length,
+      page,
+      limit,
+    };
+  }
+
+  const params: Record<string, string | number> = { page, limit };
+  if (options.propertyId && options.propertyId !== "ALL") {
+    params.propertyId = options.propertyId;
+  }
+  if (options.status) params.status = options.status;
+  if (options.search?.trim()) params.search = options.search.trim();
+
+  const res = await apiClient.get<ApiSuccess<unknown>>("/invoices", { params });
+  const { data, meta } = unwrapApiResponse(res);
+  const items = unwrapApiList<InvoiceItem>(data).map((inv) => ({
+    ...inv,
+    items: Array.isArray(inv.items) ? inv.items : [],
+  }));
+  return {
+    items,
+    total: meta?.total ?? items.length,
+    page: meta?.page ?? page,
+    limit: meta?.limit ?? limit,
+  };
 }
 
 export async function createDraftInvoice(payload: {
@@ -160,4 +225,31 @@ export async function issueInvoice(invoiceId: string): Promise<void> {
     return;
   }
   await apiClient.patch<ApiSuccess<unknown>>(`/invoices/${invoiceId}/issue`);
+}
+
+export async function recordInvoicePayment(
+  invoiceId: string,
+  payload: { amount: number; referenceNo?: string }
+): Promise<void> {
+  if (isMock()) {
+    await new Promise((r) => setTimeout(r, 200));
+    MOCK_INVOICES = MOCK_INVOICES.map((i) => {
+      if (i.id !== invoiceId) return i;
+      const nextPaid = (i.paidAmount ?? 0) + payload.amount;
+      const nextBalance = Math.max(0, i.totalAmount - nextPaid);
+      return {
+        ...i,
+        paidAmount: nextPaid,
+        balanceAmount: nextBalance,
+        status: nextBalance <= 0 ? "PAID" : i.status,
+      };
+    });
+    return;
+  }
+  await apiClient.post<ApiSuccess<unknown>>(`/invoices/${invoiceId}/payments`, {
+    amount: payload.amount,
+    ...(payload.referenceNo?.trim()
+      ? { referenceNo: payload.referenceNo.trim() }
+      : {}),
+  });
 }

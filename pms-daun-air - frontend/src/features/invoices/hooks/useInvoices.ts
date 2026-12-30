@@ -4,30 +4,55 @@ import {
   addInvoiceDetailItem,
   createDraftInvoice,
   fetchInvoicesByProperty,
+  fetchInvoicesPaginated,
   issueInvoice,
+  recordInvoicePayment,
 } from "../api/invoice.api";
 
-export function useInvoices() {
+export function useInvoices(propertyIdOverride?: string) {
   const activePropertyId = useAuthStore(
     (state) => state.activePropertyId ?? "1"
   );
+  const targetPropertyId = propertyIdOverride ?? activePropertyId;
   return useQuery({
-    queryKey: ["invoices", activePropertyId],
-    queryFn: () => fetchInvoicesByProperty(activePropertyId),
+    queryKey: ["invoices", targetPropertyId],
+    queryFn: () => fetchInvoicesByProperty(targetPropertyId),
+  });
+}
+
+export function useInvoicesPaginated(options: {
+  propertyId?: string;
+  page?: number;
+  limit?: number;
+  search?: string;
+  status?: string;
+}) {
+  const propertyId = options.propertyId ?? "ALL";
+  const page = options.page ?? 1;
+  const limit = options.limit ?? 20;
+  const search = options.search ?? "";
+  const status = options.status ?? "";
+
+  return useQuery({
+    queryKey: ["invoices", "paginated", propertyId, page, limit, search, status],
+    queryFn: () =>
+      fetchInvoicesPaginated({
+        propertyId,
+        page,
+        limit,
+        search,
+        status,
+      }),
   });
 }
 
 export function useInvoiceMutations() {
   const queryClient = useQueryClient();
-  const activePropertyId = useAuthStore(
-    (state) => state.activePropertyId ?? "1"
-  );
 
   const invalidate = () => {
-    queryClient.invalidateQueries({ queryKey: ["invoices", activePropertyId] });
-    queryClient.invalidateQueries({
-      queryKey: ["dashboard-summary"],
-    });
+    queryClient.invalidateQueries({ queryKey: ["invoices"] });
+    queryClient.invalidateQueries({ queryKey: ["dashboard-summary"] });
+    queryClient.invalidateQueries({ queryKey: ["notifications"] });
   };
 
   const createDraftMutation = useMutation({
@@ -51,5 +76,23 @@ export function useInvoiceMutations() {
     onSuccess: invalidate,
   });
 
-  return { createDraftMutation, addItemMutation, issueMutation };
+  const recordPaymentMutation = useMutation({
+    mutationFn: ({
+      invoiceId,
+      amount,
+      referenceNo,
+    }: {
+      invoiceId: string;
+      amount: number;
+      referenceNo?: string;
+    }) => recordInvoicePayment(invoiceId, { amount, referenceNo }),
+    onSuccess: invalidate,
+  });
+
+  return {
+    createDraftMutation,
+    addItemMutation,
+    issueMutation,
+    recordPaymentMutation,
+  };
 }

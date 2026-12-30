@@ -48,7 +48,9 @@ export async function deleteStaffAccount(id: string): Promise<void> {
 }
 
 export async function fetchPropertyOptions(): Promise<PropertyOption[]> {
-  const res = await apiClient.get<ApiSuccess<unknown>>("/properties");
+  const res = await apiClient.get<ApiSuccess<unknown>>("/properties", {
+    params: { limit: 100 },
+  });
   const rawList = unwrapApiList<Record<string, unknown>>(unwrapApiData(res));
   return rawList.map((item) => ({
     id: String(item.id ?? item.propertyId ?? ""),

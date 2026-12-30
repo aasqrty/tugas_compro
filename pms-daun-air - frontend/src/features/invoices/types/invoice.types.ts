@@ -1,4 +1,9 @@
-export type InvoiceStatus = "DRAFT" | "ISSUED";
+export type InvoiceStatus =
+  | "DRAFT"
+  | "ISSUED"
+  | "PAID"
+  | "VOID"
+  | "OVERDUE";
 
 export interface InvoiceDetailItem {
   id: string;
@@ -21,4 +26,6 @@ export interface InvoiceItem {
   status: InvoiceStatus;
   items: InvoiceDetailItem[];
   totalAmount: number;
+  paidAmount?: number;
+  balanceAmount?: number;
 }

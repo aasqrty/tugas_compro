@@ -1,3 +1,5 @@
+import type { InvoiceStatus } from "@/features/invoices/types/invoice.types";
+
 export interface DashboardKpiSummary {
   totalUnits: number;
   occupiedUnits: number;
@@ -20,7 +22,7 @@ export interface RecentInvoiceItem {
   unitNumber: string;
   dueDate: string;
   amount: number;
-  status: "DRAFT" | "ISSUED";
+  status: InvoiceStatus;
 }
 
 export interface OpenComplaintItem {

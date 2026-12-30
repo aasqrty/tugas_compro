@@ -33,8 +33,8 @@ import {
   useStaffModuleRequests,
 } from "@/features/staff-requests/hooks/useStaffModuleRequests";
 import {
-  useMaintenance,
   useMaintenanceMutations,
+  useMaintenancePaginated,
 } from "../hooks/useMaintenance";
 import type {
   MaintenanceRequestItem,
@@ -126,18 +126,40 @@ export default function MaintenancePage() {
     clearDeleteError,
   } = useStaffModuleRequests("MAINTENANCE");
 
-  const { data: requests = [], isLoading } = useMaintenance();
+  const [propertyFilter, setPropertyFilter] = useState<string>("ALL");
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(20);
+
+  const { data: maintenancePage, isLoading } = useMaintenancePaginated({
+    propertyId: isAdmin ? propertyFilter : targetPropertyId,
+    page,
+    limit,
+  });
+  const requests = useMemo(
+    () => maintenancePage?.items ?? [],
+    [maintenancePage]
+  );
   const { createMutation, statusMutation } = useMaintenanceMutations();
 
   const { data: properties = [] } = useQuery<PropertyOption[]>({
     queryKey: ["properties"],
     queryFn: async () => {
-      const res = await apiClient.get<ApiSuccess<unknown>>("/properties");
+      const res = await apiClient.get<ApiSuccess<unknown>>("/properties", {
+        params: { limit: 100 },
+      });
       return unwrapApiList<PropertyOption>(unwrapApiData(res));
     },
     enabled: isAdmin,
     staleTime: 60 * 1000,
   });
+
+  const propertyMap = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const p of properties) {
+      map[String(p.id)] = p.propertyName || p.name || `Properti #${p.id}`;
+    }
+    return map;
+  }, [properties]);
 
   const [createOpen, setOpenCreate] = useState(false);
   const [selectedPropertyId, setSelectedPropertyId] =
@@ -163,7 +185,8 @@ export default function MaintenancePage() {
     queryKey: ["buildings", formPropertyId],
     queryFn: async () => {
       const res = await apiClient.get<ApiSuccess<unknown>>(
-        `/properties/${formPropertyId}/buildings`
+        `/properties/${formPropertyId}/buildings`,
+        { params: { limit: 100 } }
       );
       return unwrapApiList<BuildingOption>(unwrapApiData(res));
     },
@@ -175,7 +198,8 @@ export default function MaintenancePage() {
     queryKey: ["units", formPropertyId],
     queryFn: async () => {
       const res = await apiClient.get<ApiSuccess<unknown>>(
-        `/properties/${formPropertyId}/units`
+        `/properties/${formPropertyId}/units`,
+        { params: { limit: 100 } }
       );
       return unwrapApiList<UnitOption>(unwrapApiData(res));
     },
@@ -259,12 +283,18 @@ export default function MaintenancePage() {
   const displayRequests = useMemo<MaintenanceTableRow[]>(() => {
     if (!isStaff) return requests;
 
-    const pendingRows = pendingCreateRequests.map((req) =>
-      buildSyntheticMaintenanceRow(req, "CREATE_PENDING", facilities)
-    );
-    const rejectedRows = rejectedCreateRequests.map((req) =>
-      buildSyntheticMaintenanceRow(req, "CREATE_REJECTED", facilities)
-    );
+    const pendingRows =
+      page === 1
+        ? pendingCreateRequests.map((req) =>
+            buildSyntheticMaintenanceRow(req, "CREATE_PENDING", facilities)
+          )
+        : [];
+    const rejectedRows =
+      page === 1
+        ? rejectedCreateRequests.map((req) =>
+            buildSyntheticMaintenanceRow(req, "CREATE_REJECTED", facilities)
+          )
+        : [];
     const mappedExisting = requests.map<MaintenanceTableRow>((row) => {
       const matched = pendingTargetRequests.find((r) => {
         const p = parseStaffRequestPayload<Record<string, unknown>>(
@@ -289,6 +319,7 @@ export default function MaintenancePage() {
     return [...pendingRows, ...rejectedRows, ...mappedExisting];
   }, [
     isStaff,
+    page,
     requests,
     facilities,
     pendingCreateRequests,
@@ -299,9 +330,11 @@ export default function MaintenancePage() {
   const resetCreateForm = () => {
     const defaultPropId =
       isAdmin && properties.length > 0
-        ? properties.some((p) => String(p.id) === String(activePropertyId))
-          ? String(activePropertyId)
-          : String(properties[0].id)
+        ? propertyFilter !== "ALL"
+          ? propertyFilter
+          : properties.some((p) => String(p.id) === String(activePropertyId))
+            ? String(activePropertyId)
+            : String(properties[0].id)
         : targetPropertyId;
     setSelectedPropertyId(defaultPropId);
     setSelectedBuildingId("ALL");
@@ -454,15 +487,19 @@ export default function MaintenancePage() {
     {
       key: "number",
       header: "Tiket & Fasilitas",
-      render: (row) => (
-        <div>
-          <p className="font-semibold">{row.requestNumber}</p>
-          <p className="text-xs text-muted-foreground">
-            {row.facilityName}{" "}
-            {row.unitCode ? `(Unit ${row.unitCode})` : "(Umum)"}
-          </p>
-        </div>
-      ),
+      render: (row) => {
+        const propLabel = row.propertyName || propertyMap[row.propertyId];
+        return (
+          <div>
+            <p className="font-semibold">{row.requestNumber}</p>
+            <p className="text-xs text-muted-foreground">
+              {row.facilityName}{" "}
+              {row.unitCode ? `(Unit ${row.unitCode})` : "(Umum)"}
+              {isAdmin && propLabel ? ` • ${propLabel}` : ""}
+            </p>
+          </div>
+        );
+      },
     },
     {
       key: "title",
@@ -589,18 +626,42 @@ export default function MaintenancePage() {
             Tiket pemeliharaan fasilitas & audit linimasa perubahan status.
           </p>
         </div>
-        <Button
-          onClick={() => {
-            setErrorBanner(null);
-            clearDeleteError();
-            setRequestNotice(null);
-            resetCreateForm();
-            handleOpenCreateChange(true);
-          }}
-        >
-          <Plus className="mr-1.5 h-4 w-4" />
-          {isAdmin ? "Buat Tiket Pemeliharaan" : "Ajukan Tiket Pemeliharaan"}
-        </Button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          {isAdmin && (
+            <select
+              aria-label="Filter properti pemeliharaan"
+              value={propertyFilter}
+              onChange={(e) => {
+                setPropertyFilter(e.target.value);
+                setPage(1);
+              }}
+              className="h-9 rounded-lg border border-input bg-background px-3 text-sm"
+            >
+              <option value="ALL">Semua Properti</option>
+              {properties.map((p) => {
+                const label = p.propertyName || p.name || `Properti #${p.id}`;
+                return (
+                  <option key={p.id} value={String(p.id)}>
+                    {label}
+                  </option>
+                );
+              })}
+            </select>
+          )}
+
+          <Button
+            onClick={() => {
+              setErrorBanner(null);
+              clearDeleteError();
+              setRequestNotice(null);
+              resetCreateForm();
+              handleOpenCreateChange(true);
+            }}
+          >
+            <Plus className="mr-1.5 h-4 w-4" />
+            {isAdmin ? "Buat Tiket Pemeliharaan" : "Ajukan Tiket Pemeliharaan"}
+          </Button>
+        </div>
       </div>
 
       {activeError && (
@@ -627,6 +688,16 @@ export default function MaintenancePage() {
             : undefined
         }
         emptyMessage="Belum ada permintaan pemeliharaan."
+        pagination={{
+          page: maintenancePage?.page ?? page,
+          limit: maintenancePage?.limit ?? limit,
+          total: maintenancePage?.total ?? requests.length,
+          onPageChange: setPage,
+          onLimitChange: (nextLimit) => {
+            setLimit(nextLimit);
+            setPage(1);
+          },
+        }}
       />
 
       {/* Modal Buat / Ajukan Tiket */}

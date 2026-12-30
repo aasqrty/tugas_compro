@@ -16,17 +16,38 @@ import { DataTable, type ColumnDef } from "@/components/ui/DataTable";
 import { formatDateID } from "@/lib/date";
 import { formatRupiah } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth-store";
-import { useCreateExpense, useExpenses } from "../hooks/useExpenses";
+import { usePropertiesList } from "@/features/properties/hooks/useProperties";
+import { useCreateExpense, useExpensesPaginated } from "../hooks/useExpenses";
 import type { ExpenseItem } from "../types/expense.types";
 
 export default function ExpensesPage() {
   const activePropertyId = useAuthStore(
     (state) => state.activePropertyId ?? "1"
   );
-  const { data: expenses = [], isLoading } = useExpenses();
+  const { data: properties = [] } = usePropertiesList();
+
+  const [propertyFilter, setPropertyFilter] = useState<string>("ALL");
+  const [page, setPage] = useState(1);
+  const [limit, setLimit] = useState(20);
+
+  const { data: expensePage, isLoading } = useExpensesPaginated({
+    propertyId: propertyFilter,
+    page,
+    limit,
+  });
+  const expenses = useMemo(() => expensePage?.items ?? [], [expensePage]);
   const createExpense = useCreateExpense();
 
+  const propertyMap = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const p of properties) {
+      map[p.id] = p.name;
+    }
+    return map;
+  }, [properties]);
+
   const [open, setOpen] = useState(false);
+  const [modalPropertyId, setModalPropertyId] = useState<string>("");
   const [categoryFilter, setCategoryFilter] = useState("ALL");
   const [category, setCategory] = useState("Utilitas Listrik & Air");
   const [expenseDate, setExpenseDate] = useState(
@@ -36,6 +57,12 @@ export default function ExpensesPage() {
   const [amountInput, setAmountInput] = useState<string>("0");
   const [modalError, setModalError] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+
+  const resolvedModalPropertyId =
+    modalPropertyId ||
+    (propertyFilter !== "ALL"
+      ? propertyFilter
+      : properties[0]?.id ?? activePropertyId);
 
   const resetForm = () => {
     setCategory("Utilitas Listrik & Air");
@@ -64,13 +91,16 @@ export default function ExpensesPage() {
     const parsedAmount =
       amountInput.trim() === "" ? NaN : Number(amountInput);
 
+    if (!resolvedModalPropertyId) {
+      setModalError("Pilih properti pengeluaran terlebih dahulu.");
+      return;
+    }
     if (!cleanDesc) {
       setModalError("Deskripsi pengeluaran wajib diisi.");
       return;
     }
     if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
-      const msg =
-        "Nominal pengeluaran harus lebih besar dari 0.";
+      const msg = "Nominal pengeluaran harus lebih besar dari 0.";
       setModalError(msg);
       setErrorBanner(msg);
       return;
@@ -80,7 +110,7 @@ export default function ExpensesPage() {
       setErrorBanner(null);
       setModalError(null);
       await createExpense.mutateAsync({
-        propertyId: activePropertyId,
+        propertyId: resolvedModalPropertyId,
         category,
         expenseDate,
         description: cleanDesc,
@@ -99,7 +129,16 @@ export default function ExpensesPage() {
     {
       key: "date",
       header: "Tanggal",
-      render: (row) => formatDateID(row.expenseDate),
+      render: (row) => (
+        <div>
+          <p>{formatDateID(row.expenseDate)}</p>
+          {propertyMap[row.propertyId] && (
+            <p className="text-xs text-muted-foreground">
+              {propertyMap[row.propertyId]}
+            </p>
+          )}
+        </div>
+      ),
     },
     {
       key: "category",
@@ -136,15 +175,40 @@ export default function ExpensesPage() {
             Pencatatan biaya operasional properti (status otomatis POSTED).
           </p>
         </div>
-        <Button
-          onClick={() => {
-            setErrorBanner(null);
-            handleOpenChange(true);
-          }}
-        >
-          <Plus className="mr-1.5 h-4 w-4" />
-          Catat Pengeluaran
-        </Button>
+
+        <div className="flex flex-wrap items-center gap-2.5">
+          <select
+            aria-label="Filter properti pengeluaran"
+            value={propertyFilter}
+            onChange={(e) => {
+              setPropertyFilter(e.target.value);
+              setPage(1);
+            }}
+            className="h-9 rounded-lg border border-input bg-background px-3 text-sm"
+          >
+            <option value="ALL">Semua Properti</option>
+            {properties.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+              </option>
+            ))}
+          </select>
+
+          <Button
+            onClick={() => {
+              setErrorBanner(null);
+              setModalPropertyId(
+                propertyFilter !== "ALL"
+                  ? propertyFilter
+                  : properties[0]?.id ?? activePropertyId
+              );
+              handleOpenChange(true);
+            }}
+          >
+            <Plus className="mr-1.5 h-4 w-4" />
+            Catat Pengeluaran
+          </Button>
+        </div>
       </div>
 
       {errorBanner && (
@@ -177,6 +241,16 @@ export default function ExpensesPage() {
         keyExtractor={(row) => row.id}
         isLoading={isLoading}
         emptyMessage="Belum ada pengeluaran operasional tercatat."
+        pagination={{
+          page: expensePage?.page ?? page,
+          limit: expensePage?.limit ?? limit,
+          total: expensePage?.total ?? filteredExpenses.length,
+          onPageChange: setPage,
+          onLimitChange: (nextLimit) => {
+            setLimit(nextLimit);
+            setPage(1);
+          },
+        }}
       />
 
       <Dialog open={open} onOpenChange={handleOpenChange}>
@@ -188,6 +262,23 @@ export default function ExpensesPage() {
             {modalError && (
               <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
                 {modalError}
+              </div>
+            )}
+            {properties.length > 0 && (
+              <div className="space-y-1">
+                <Label htmlFor="expensePropertySelect">Properti</Label>
+                <select
+                  id="expensePropertySelect"
+                  value={resolvedModalPropertyId}
+                  onChange={(e) => setModalPropertyId(e.target.value)}
+                  className="flex h-8 w-full rounded-lg border border-input bg-background px-2.5 text-sm"
+                >
+                  {properties.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.propertyCode ? `${p.propertyCode} — ${p.name}` : p.name}
+                    </option>
+                  ))}
+                </select>
               </div>
             )}
             <div className="grid grid-cols-2 gap-3">
