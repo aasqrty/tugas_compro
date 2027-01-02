@@ -88,6 +88,11 @@ type MaintenanceRequestPayload struct {
 	ActualCost    NullableFlexFloat64 `json:"actualCost"`
 }
 
+type CancelMaintenanceRequest struct {
+	Reason       string `json:"reason"`
+	CancelReason string `json:"cancelReason"`
+}
+
 func normalizeMaintenanceStatus(raw string, defaultVal string) string {
 	s := strings.TrimSpace(strings.ToUpper(raw))
 	switch s {
@@ -472,14 +477,20 @@ func (h *MaintenanceHandler) Update(c fiber.Ctx) error {
 		PropertyID int64  `db:"PropertyId"`
 		UnitID     *int64 `db:"UnitId"`
 		FacilityID *int64 `db:"FacilityId"`
+		Status     string `db:"Status"`
 	}
 	if err := h.DB.Get(&existing, `
-		SELECT PropertyId, UnitId, FacilityId
+		SELECT PropertyId, UnitId, FacilityId, Status
 		FROM dbo.MaintenanceRequest
 		WHERE RequestId = @p1 AND TenantId = @p2
 		  AND (@p3 = 0 OR PropertyId = @p3)
 	`, id, tenantID, staffPropID); err != nil {
 		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Tiket maintenance tidak ditemukan")
+	}
+
+	upperExisting := strings.ToUpper(strings.TrimSpace(existing.Status))
+	if upperExisting == "RESOLVED" || upperExisting == "CLOSED" || upperExisting == "CANCELLED" {
+		return models.SendError(c, fiber.StatusConflict, "INVALID_STATUS_TRANSITION", "Tiket pemeliharaan yang sudah selesai atau dibatalkan tidak dapat diubah lagi")
 	}
 
 	if int64(req.PropertyID) > 0 && int64(req.PropertyID) != existing.PropertyID {
@@ -573,4 +584,163 @@ func (h *MaintenanceHandler) Update(c fiber.Ctx) error {
 	}
 
 	return models.SendSuccess(c, fiber.StatusOK, "Tiket maintenance berhasil diperbarui", fiber.Map{"id": strconv.FormatInt(id, 10), "status": status}, nil)
+}
+
+func (h *MaintenanceHandler) Cancel(c fiber.Ctx) error {
+	tenantID, _ := c.Locals("tenantId").(int64)
+	userID, _ := c.Locals("userId").(int64)
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil {
+		return models.SendError(c, fiber.StatusBadRequest, "INVALID_ID", "ID tiket pemeliharaan tidak valid")
+	}
+
+	if middleware.IsStaff(c) {
+		return models.SendError(c, fiber.StatusForbidden, "FORBIDDEN", "Hanya Administrator yang dapat membatalkan tiket pemeliharaan")
+	}
+
+	var req CancelMaintenanceRequest
+	if err := c.Bind().Body(&req); err != nil {
+		return models.SendError(c, fiber.StatusBadRequest, "INVALID_PAYLOAD", "Format JSON tidak valid")
+	}
+
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		reason = strings.TrimSpace(req.CancelReason)
+	}
+	if len([]rune(reason)) < 3 {
+		return models.SendError(c, fiber.StatusUnprocessableEntity, "VALIDATION_ERROR", "Alasan pembatalan wajib diisi minimal 3 karakter")
+	}
+
+	var meta struct {
+		RequestNumber string `db:"RequestNumber"`
+		PropertyID    int64  `db:"PropertyId"`
+		UnitID        *int64 `db:"UnitId"`
+		FacilityID    *int64 `db:"FacilityId"`
+		Description   string `db:"Description"`
+		Status        string `db:"Status"`
+	}
+	if err := h.DB.Get(&meta, `
+		SELECT RequestNumber, PropertyId, UnitId, FacilityId, COALESCE(Description, '') AS Description, Status
+		FROM dbo.MaintenanceRequest
+		WHERE RequestId = @p1 AND TenantId = @p2
+	`, id, tenantID); err != nil {
+		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Tiket pemeliharaan tidak ditemukan")
+	}
+
+	upperStatus := strings.ToUpper(strings.TrimSpace(meta.Status))
+	if upperStatus == "RESOLVED" || upperStatus == "CLOSED" || upperStatus == "CANCELLED" {
+		return models.SendError(c, fiber.StatusConflict, "INVALID_STATUS_TRANSITION", "Tiket pemeliharaan yang sudah selesai atau dibatalkan tidak dapat dibatalkan lagi")
+	}
+
+	updatedDesc := strings.TrimSpace(meta.Description)
+	if updatedDesc != "" {
+		updatedDesc = fmt.Sprintf("%s [BATAL: %s]", updatedDesc, reason)
+	} else {
+		updatedDesc = fmt.Sprintf("[BATAL: %s]", reason)
+	}
+
+	// Perubahan Status ke CANCELLED akan otomatis dicatat oleh trigger trg_MaintenanceRequest_LogStatusChange
+	if _, err := h.DB.Exec(`
+		UPDATE dbo.MaintenanceRequest
+		SET Status = 'CANCELLED',
+		    Description = @p1,
+		    ModifiedDate = SYSDATETIME(),
+		    ModifiedBy = @p2
+		WHERE RequestId = @p3 AND TenantId = @p4
+	`, updatedDesc, userID, id, tenantID); err != nil {
+		log.Println("SQL ERROR Maintenance.Cancel:", err)
+		return models.SendError(c, fiber.StatusConflict, "CONFLICT", "Gagal membatalkan tiket pemeliharaan (pastikan constraint Status mendukung 'CANCELLED')")
+	}
+
+	LogAudit(h.DB, tenantID, &userID, "MaintenanceRequest", &id, "CANCEL", fiber.Map{
+		"requestNumber": meta.RequestNumber,
+		"propertyId":    meta.PropertyID,
+		"unitId":        meta.UnitID,
+		"facilityId":    meta.FacilityID,
+		"description":   meta.Description,
+		"status":        meta.Status,
+	}, fiber.Map{
+		"requestNumber": meta.RequestNumber,
+		"propertyId":    meta.PropertyID,
+		"unitId":        meta.UnitID,
+		"facilityId":    meta.FacilityID,
+		"description":   updatedDesc,
+		"status":        "CANCELLED",
+		"cancelReason":  reason,
+	}, c.IP())
+
+	return models.SendSuccess(c, fiber.StatusOK, "Tiket pemeliharaan berhasil dibatalkan (CANCELLED)", fiber.Map{
+		"id":          strconv.FormatInt(id, 10),
+		"status":      "CANCELLED",
+		"description": updatedDesc,
+	}, nil)
+}
+
+func (h *MaintenanceHandler) Delete(c fiber.Ctx) error {
+	tenantID, _ := c.Locals("tenantId").(int64)
+	userID, _ := c.Locals("userId").(int64)
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil {
+		return models.SendError(c, fiber.StatusBadRequest, "INVALID_ID", "ID tiket pemeliharaan tidak valid")
+	}
+
+	if middleware.IsStaff(c) {
+		return models.SendError(c, fiber.StatusForbidden, "FORBIDDEN", "Hanya Administrator yang dapat menghapus tiket pemeliharaan")
+	}
+
+	var meta struct {
+		RequestNumber string `db:"RequestNumber"`
+		PropertyID    int64  `db:"PropertyId"`
+		UnitID        *int64 `db:"UnitId"`
+		FacilityID    *int64 `db:"FacilityId"`
+		Status        string `db:"Status"`
+	}
+	if err := h.DB.Get(&meta, `
+		SELECT RequestNumber, PropertyId, UnitId, FacilityId, Status
+		FROM dbo.MaintenanceRequest
+		WHERE RequestId = @p1 AND TenantId = @p2
+	`, id, tenantID); err != nil {
+		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Tiket pemeliharaan tidak ditemukan")
+	}
+
+	upperStatus := strings.ToUpper(strings.TrimSpace(meta.Status))
+	if upperStatus != "RESOLVED" && upperStatus != "CLOSED" && upperStatus != "CANCELLED" {
+		return models.SendError(c, fiber.StatusConflict, "MAINTENANCE_ACTIVE", "Tiket pemeliharaan masih berjalan. Selesaikan (RESOLVED) atau batalkan (CANCELLED) terlebih dahulu sebelum menghapus.")
+	}
+
+	tx, err := h.DB.Beginx()
+	if err != nil {
+		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal memulai transaksi hapus tiket pemeliharaan")
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`
+		DELETE FROM dbo.MaintenanceStatusHistory
+		WHERE RequestId = @p1 AND TenantId = @p2
+	`, id, tenantID); err != nil {
+		log.Println("SQL ERROR Maintenance.Delete history:", err)
+		return models.SendError(c, fiber.StatusConflict, "FK_CONSTRAINT", "Gagal menghapus riwayat status tiket pemeliharaan.")
+	}
+
+	if _, err := tx.Exec(`
+		DELETE FROM dbo.MaintenanceRequest
+		WHERE RequestId = @p1 AND TenantId = @p2
+	`, id, tenantID); err != nil {
+		log.Println("SQL ERROR Maintenance.Delete request:", err)
+		return models.SendError(c, fiber.StatusConflict, "FK_CONSTRAINT", "Tiket pemeliharaan tidak dapat dihapus karena masih terhubung dengan data lain.")
+	}
+
+	if err := tx.Commit(); err != nil {
+		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal menyelesaikan penghapusan tiket pemeliharaan")
+	}
+
+	LogAudit(h.DB, tenantID, &userID, "MaintenanceRequest", &id, "HARD_DELETE", fiber.Map{
+		"requestNumber": meta.RequestNumber,
+		"propertyId":    meta.PropertyID,
+		"unitId":        meta.UnitID,
+		"facilityId":    meta.FacilityID,
+		"status":        meta.Status,
+	}, nil, c.IP())
+
+	return models.SendSuccess(c, fiber.StatusOK, "Tiket pemeliharaan beserta riwayat statusnya berhasil dihapus permanen", nil, nil)
 }

@@ -306,13 +306,18 @@ func (h *ComplaintHandler) MasterList(c fiber.Ctx) error {
 		ORDER BY Total DESC, p.PropertyName ASC
 	`, tenantID)
 	_ = h.DB.Select(&byCategory, `
-		SELECT CAST(cc.ComplaintCategoryId AS VARCHAR(20)) AS GroupKey, cc.CategoryName AS GroupLabel, COUNT(1) AS Total
-		FROM dbo.Complaint cp
-		INNER JOIN dbo.Property p ON cp.PropertyId = p.PropertyId
-		INNER JOIN dbo.ComplaintCategory cc ON cp.ComplaintCategoryId = cc.ComplaintCategoryId
-		WHERE cp.TenantId = @p1 AND p.IsDeleted = 0
+		SELECT CAST(cc.ComplaintCategoryId AS VARCHAR(20)) AS GroupKey,
+		       cc.CategoryName AS GroupLabel,
+		       COUNT(p.PropertyId) AS Total
+		FROM dbo.ComplaintCategory cc
+		LEFT JOIN dbo.Complaint cp
+		  ON cp.ComplaintCategoryId = cc.ComplaintCategoryId
+		 AND cp.TenantId = @p1
+		LEFT JOIN dbo.Property p
+		  ON cp.PropertyId = p.PropertyId
+		 AND p.IsDeleted = 0
 		GROUP BY cc.ComplaintCategoryId, cc.CategoryName
-		ORDER BY Total DESC
+		ORDER BY Total DESC, cc.CategoryName ASC
 	`, tenantID)
 
 	totalAll := 0
@@ -424,57 +429,80 @@ func (h *ComplaintHandler) Create(c fiber.Ctx) error {
 		}
 	}
 
-	// 1. Resolusi CategoryId
+	// 1. Resolusi CategoryId (tanpa fallback diam-diam ke kategori #1)
 	categoryName := strings.TrimSpace(req.CategoryName)
 	categoryID := int64(req.ComplaintCategoryID)
 	if categoryID == 0 {
 		categoryID = int64(req.CategoryID)
 	}
-	if categoryID == 0 && categoryName != "" {
+	if categoryID > 0 {
+		var validName string
+		if err := h.DB.Get(&validName, `
+			SELECT CategoryName
+			FROM dbo.ComplaintCategory
+			WHERE ComplaintCategoryId = @p1
+		`, categoryID); err != nil {
+			return models.SendError(c, fiber.StatusUnprocessableEntity, "INVALID_CATEGORY", "Kategori keluhan tidak ditemukan di Master Data")
+		}
+		categoryName = validName
+	} else if categoryName != "" {
 		_ = h.DB.Get(&categoryID, `
 			SELECT TOP 1 ComplaintCategoryId
 			FROM dbo.ComplaintCategory
-			WHERE CategoryName = @p1 OR CategoryName LIKE @p2
+			WHERE LOWER(LTRIM(RTRIM(CategoryName))) = LOWER(@p1)
 			ORDER BY ComplaintCategoryId ASC
-		`, categoryName, "%"+categoryName+"%")
-	}
-	if categoryID == 0 {
-		_ = h.DB.Get(&categoryID, `SELECT TOP 1 ComplaintCategoryId FROM dbo.ComplaintCategory ORDER BY ComplaintCategoryId ASC`)
-	}
-	if categoryName == "" && categoryID > 0 {
-		_ = h.DB.Get(&categoryName, `SELECT CategoryName FROM dbo.ComplaintCategory WHERE ComplaintCategoryId = @p1`, categoryID)
+		`, categoryName)
+		if categoryID == 0 {
+			return models.SendError(c, fiber.StatusUnprocessableEntity, "INVALID_CATEGORY", "Kategori keluhan tidak terdaftar di Master Data. Silakan pilih kategori yang tersedia.")
+		}
+	} else {
+		return models.SendError(c, fiber.StatusUnprocessableEntity, "VALIDATION_ERROR", "Kategori keluhan wajib dipilih")
 	}
 
-	// 2. Resolusi CustomerId
+	// 2. Resolusi CustomerId (tanpa fallback diam-diam ke Customer #1)
 	reporterName := strings.TrimSpace(req.ReporterName)
 	unitCode := strings.TrimSpace(req.UnitCode)
 	customerID := int64(req.ReporterCustomerID)
 	if customerID == 0 {
 		customerID = int64(req.CustomerID)
 	}
-	if customerID == 0 && reporterName != "" {
+	if customerID > 0 {
+		var validCustomerName string
+		if err := h.DB.Get(&validCustomerName, `
+			SELECT FullName
+			FROM dbo.Customer
+			WHERE CustomerId = @p1 AND TenantId = @p2 AND IsDeleted = 0
+		`, customerID, tenantID); err != nil {
+			return models.SendError(c, fiber.StatusUnprocessableEntity, "INVALID_CUSTOMER", "Penghuni pelapor tidak ditemukan atau sudah dihapus")
+		}
+		reporterName = validCustomerName
+	} else if reporterName != "" {
 		_ = h.DB.Get(&customerID, `
 			SELECT TOP 1 CustomerId
 			FROM dbo.Customer
-			WHERE TenantId = @p1 AND IsDeleted = 0 AND FullName LIKE @p2
+			WHERE TenantId = @p1 AND IsDeleted = 0
+			  AND LOWER(LTRIM(RTRIM(FullName))) = LOWER(@p2)
 			ORDER BY CustomerId ASC
-		`, tenantID, "%"+reporterName+"%")
-	}
-	if customerID == 0 && unitCode != "" {
+		`, tenantID, reporterName)
+		if customerID == 0 {
+			return models.SendError(c, fiber.StatusUnprocessableEntity, "INVALID_CUSTOMER", "Nama pelapor tidak terdaftar sebagai penghuni di sistem")
+		}
+	} else if unitCode != "" {
 		_ = h.DB.Get(&customerID, `
 			SELECT TOP 1 cc.CustomerId
 			FROM dbo.ContractCustomer cc
 			INNER JOIN dbo.RentalContract rc ON cc.ContractId = rc.ContractId
 			INNER JOIN dbo.Unit u ON rc.UnitId = u.UnitId
-			WHERE rc.TenantId = @p1 AND u.UnitCode = @p2
+			WHERE rc.TenantId = @p1 AND u.PropertyId = @p2 AND u.UnitCode = @p3 AND rc.Status = 'ACTIVE'
 			ORDER BY rc.ContractId DESC, cc.IsPrimary DESC
-		`, tenantID, unitCode)
+		`, tenantID, propertyID, unitCode)
+		if customerID > 0 {
+			_ = h.DB.Get(&reporterName, `SELECT FullName FROM dbo.Customer WHERE CustomerId = @p1 AND TenantId = @p2`, customerID, tenantID)
+		}
 	}
+
 	if customerID == 0 {
-		_ = h.DB.Get(&customerID, `SELECT TOP 1 CustomerId FROM dbo.Customer WHERE TenantId = @p1 AND IsDeleted = 0 ORDER BY CustomerId ASC`, tenantID)
-	}
-	if reporterName == "" && customerID > 0 {
-		_ = h.DB.Get(&reporterName, `SELECT FullName FROM dbo.Customer WHERE CustomerId = @p1 AND TenantId = @p2`, customerID, tenantID)
+		return models.SendError(c, fiber.StatusUnprocessableEntity, "INVALID_CUSTOMER", "Pelapor wajib dipilih dari penghuni yang terdaftar pada unit aktif")
 	}
 
 	// 3. Resolusi Subject & Description
@@ -841,4 +869,56 @@ func (h *ComplaintHandler) Update(c fiber.Ctx) error {
 	}
 
 	return models.SendSuccess(c, fiber.StatusOK, "Keluhan berhasil diperbarui", fiber.Map{"id": strconv.FormatInt(id, 10), "status": status}, nil)
+}
+
+func (h *ComplaintHandler) Delete(c fiber.Ctx) error {
+	tenantID, _ := c.Locals("tenantId").(int64)
+	userID, _ := c.Locals("userId").(int64)
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil {
+		return models.SendError(c, fiber.StatusBadRequest, "INVALID_ID", "ID keluhan tidak valid")
+	}
+
+	if middleware.IsStaff(c) {
+		return models.SendError(c, fiber.StatusForbidden, "FORBIDDEN", "Hanya Administrator yang dapat menghapus keluhan")
+	}
+
+	var meta struct {
+		ComplaintNumber string `db:"ComplaintNumber"`
+		PropertyID      int64  `db:"PropertyId"`
+		Status          string `db:"Status"`
+	}
+	if err := h.DB.Get(&meta, `
+		SELECT ComplaintNumber, PropertyId, Status
+		FROM dbo.Complaint
+		WHERE ComplaintId = @p1 AND TenantId = @p2
+	`, id, tenantID); err != nil {
+		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Keluhan tidak ditemukan")
+	}
+
+	upperStatus := strings.ToUpper(strings.TrimSpace(meta.Status))
+	if upperStatus != "RESOLVED" && upperStatus != "CLOSED" && upperStatus != "CANCELLED" {
+		return models.SendError(c, fiber.StatusConflict, "COMPLAINT_ACTIVE", "Keluhan masih berstatus aktif. Selesaikan (RESOLVED) terlebih dahulu sebelum menghapus.")
+	}
+
+	res, err := h.DB.Exec(`
+		DELETE FROM dbo.Complaint
+		WHERE ComplaintId = @p1 AND TenantId = @p2
+	`, id, tenantID)
+	if err != nil {
+		log.Println("SQL ERROR Complaint.Delete:", err)
+		return models.SendError(c, fiber.StatusConflict, "FK_CONSTRAINT", "Keluhan tidak dapat dihapus karena masih terhubung dengan data lain di database.")
+	}
+
+	if rows, _ := res.RowsAffected(); rows == 0 {
+		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Keluhan tidak ditemukan")
+	}
+
+	LogAudit(h.DB, tenantID, &userID, "Complaint", &id, "HARD_DELETE", fiber.Map{
+		"complaintNumber": meta.ComplaintNumber,
+		"propertyId":      meta.PropertyID,
+		"status":          meta.Status,
+	}, nil, c.IP())
+
+	return models.SendSuccess(c, fiber.StatusOK, "Riwayat keluhan berhasil dihapus permanen", nil, nil)
 }

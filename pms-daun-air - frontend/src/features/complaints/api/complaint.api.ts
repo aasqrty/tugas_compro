@@ -185,7 +185,9 @@ export async function fetchMasterComplaints(
 
 export async function createComplaint(payload: {
   propertyId: string;
+  complaintCategoryId?: string;
   categoryName: string;
+  reporterCustomerId?: string;
   reporterName: string;
   unitCode: string;
   severity: ComplaintSeverity;
@@ -196,7 +198,12 @@ export async function createComplaint(payload: {
     const created: ComplaintItem = {
       id: `cmp-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       ticketNumber: `CMP-${String(90 + MOCK_COMPLAINTS.length).padStart(3, "0")}`,
-      ...payload,
+      propertyId: payload.propertyId,
+      categoryName: payload.categoryName,
+      reporterName: payload.reporterName,
+      unitCode: payload.unitCode,
+      severity: payload.severity,
+      description: payload.description,
       status: "OPEN",
       createdAt: new Date().toISOString().slice(0, 10),
     };

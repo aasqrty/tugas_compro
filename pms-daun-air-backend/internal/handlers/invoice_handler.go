@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"pms-daun-air-backend/internal/middleware"
 	"pms-daun-air-backend/internal/models"
 
 	"github.com/gofiber/fiber/v3"
@@ -90,6 +91,11 @@ type PaymentRequest struct {
 	Amount          FlexFloat64 `json:"amount"`
 	ReferenceNo     *string     `json:"referenceNo"`
 	PaymentDate     string      `json:"paymentDate"`
+}
+
+type VoidInvoiceRequest struct {
+	Reason     string `json:"reason"`
+	VoidReason string `json:"voidReason"`
 }
 
 func (h *InvoiceHandler) attachInvoiceDetails(tenantID int64, items []InvoiceRow) {
@@ -498,7 +504,7 @@ func (h *InvoiceHandler) AddDetail(c fiber.Ctx) error {
 	`, invoiceID, tenantID); err != nil {
 		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Tagihan tidak ditemukan")
 	}
-	if inv.Status == "PAID" || inv.Status == "VOID" {
+	if inv.Status == "PAID" || inv.Status == "VOID" || inv.Status == "CANCELLED" {
 		return models.SendError(c, fiber.StatusUnprocessableEntity, "INVALID_STATUS", "Tidak dapat menambah item pada tagihan yang sudah lunas atau dibatalkan")
 	}
 
@@ -595,6 +601,101 @@ func (h *InvoiceHandler) Issue(c fiber.Ctx) error {
 	}, nil)
 }
 
+func (h *InvoiceHandler) Void(c fiber.Ctx) error {
+	tenantID, _ := c.Locals("tenantId").(int64)
+	userID, _ := c.Locals("userId").(int64)
+	invoiceID, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil {
+		return models.SendError(c, fiber.StatusBadRequest, "INVALID_ID", "ID tagihan tidak valid")
+	}
+
+	if middleware.IsStaff(c) {
+		return models.SendError(c, fiber.StatusForbidden, "FORBIDDEN", "Hanya Administrator yang dapat membatalkan (Void) tagihan")
+	}
+
+	var req VoidInvoiceRequest
+	if err := c.Bind().Body(&req); err != nil {
+		return models.SendError(c, fiber.StatusBadRequest, "INVALID_PAYLOAD", "Format JSON tidak valid")
+	}
+
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		reason = strings.TrimSpace(req.VoidReason)
+	}
+	if len([]rune(reason)) < 3 {
+		return models.SendError(c, fiber.StatusUnprocessableEntity, "VALIDATION_ERROR", "Alasan pembatalan (Void) wajib diisi minimal 3 karakter")
+	}
+
+	tx, err := h.DB.Beginx()
+	if err != nil {
+		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal memulai transaksi pembatalan tagihan")
+	}
+	defer tx.Rollback()
+
+	var inv struct {
+		InvoiceNumber string  `db:"InvoiceNumber"`
+		TotalAmount   float64 `db:"TotalAmount"`
+		PaidAmount    float64 `db:"PaidAmount"`
+		Status        string  `db:"Status"`
+	}
+	if err := tx.Get(&inv, `
+		SELECT InvoiceNumber, TotalAmount, PaidAmount, Status
+		FROM dbo.Invoice WITH (UPDLOCK, HOLDLOCK)
+		WHERE InvoiceId = @p1 AND TenantId = @p2
+	`, invoiceID, tenantID); err != nil {
+		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Tagihan tidak ditemukan")
+	}
+
+	upperStatus := strings.ToUpper(strings.TrimSpace(inv.Status))
+	if upperStatus == "VOID" || upperStatus == "CANCELLED" {
+		return models.SendError(c, fiber.StatusConflict, "ALREADY_VOID", "Tagihan ini sudah berstatus dibatalkan (VOID)")
+	}
+	if upperStatus == "PAID" || inv.PaidAmount > 0 {
+		return models.SendError(c, fiber.StatusConflict, "HAS_PAYMENTS", "Tagihan yang sudah menerima pembayaran tidak dapat dibatalkan")
+	}
+
+	var paymentCount int
+	_ = tx.Get(&paymentCount, `
+		SELECT COUNT(1)
+		FROM dbo.Payment
+		WHERE InvoiceId = @p1 AND TenantId = @p2
+	`, invoiceID, tenantID)
+	if paymentCount > 0 {
+		return models.SendError(c, fiber.StatusConflict, "HAS_PAYMENTS", "Tagihan yang sudah memiliki riwayat pembayaran tidak dapat dibatalkan")
+	}
+
+	if _, err := tx.Exec(`
+		UPDATE dbo.Invoice
+		SET Status = 'VOID',
+		    ModifiedDate = SYSDATETIME(),
+		    ModifiedBy = @p1
+		WHERE InvoiceId = @p2 AND TenantId = @p3
+	`, userID, invoiceID, tenantID); err != nil {
+		log.Println("SQL ERROR Invoice.Void:", err)
+		return models.SendError(c, fiber.StatusConflict, "CONFLICT", "Gagal membatalkan tagihan (pastikan constraint Status mendukung 'VOID')")
+	}
+
+	if err := tx.Commit(); err != nil {
+		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal menyimpan pembatalan tagihan")
+	}
+
+	LogAudit(h.DB, tenantID, &userID, "Invoice", &invoiceID, "VOID", fiber.Map{
+		"invoiceNumber": inv.InvoiceNumber,
+		"totalAmount":   inv.TotalAmount,
+		"status":        inv.Status,
+	}, fiber.Map{
+		"invoiceNumber": inv.InvoiceNumber,
+		"totalAmount":   inv.TotalAmount,
+		"status":        "VOID",
+		"voidReason":    reason,
+	}, c.IP())
+
+	return models.SendSuccess(c, fiber.StatusOK, "Tagihan berhasil dibatalkan (VOID)", fiber.Map{
+		"id":     strconv.FormatInt(invoiceID, 10),
+		"status": "VOID",
+	}, nil)
+}
+
 func (h *InvoiceHandler) RecordPayment(c fiber.Ctx) error {
 	tenantID, _ := c.Locals("tenantId").(int64)
 	userID, _ := c.Locals("userId").(int64)
@@ -652,7 +753,7 @@ func (h *InvoiceHandler) RecordPayment(c fiber.Ctx) error {
 	`, invoiceID, tenantID); err != nil {
 		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Tagihan tidak ditemukan")
 	}
-	if inv.Status == "VOID" || inv.Status == "PAID" {
+	if inv.Status == "VOID" || inv.Status == "CANCELLED" || inv.Status == "PAID" {
 		return models.SendError(c, fiber.StatusUnprocessableEntity, "INVALID_STATUS", "Tagihan sudah lunas atau dibatalkan")
 	}
 

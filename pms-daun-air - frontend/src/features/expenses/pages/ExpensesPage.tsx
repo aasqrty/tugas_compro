@@ -1,18 +1,22 @@
 import { useMemo, useState } from "react";
-import { Plus } from "lucide-react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Ban, Plus } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
 import { DataTable, type ColumnDef } from "@/components/ui/DataTable";
+import apiClient from "@/lib/axios";
 import { formatDateID } from "@/lib/date";
 import { formatRupiah } from "@/lib/utils";
 import { useAuthStore } from "@/stores/auth-store";
@@ -20,10 +24,17 @@ import { usePropertiesList } from "@/features/properties/hooks/useProperties";
 import { useCreateExpense, useExpensesPaginated } from "../hooks/useExpenses";
 import type { ExpenseItem } from "../types/expense.types";
 
+function isVoidedExpense(status?: string): boolean {
+  const upper = (status ?? "").trim().toUpperCase();
+  return upper === "VOID" || upper === "CANCELLED";
+}
+
 export default function ExpensesPage() {
+  const queryClient = useQueryClient();
   const activePropertyId = useAuthStore(
     (state) => state.activePropertyId ?? "1"
   );
+  const isAdmin = useAuthStore((state) => state.hasRole(["ADMIN"]));
   const { data: properties = [] } = usePropertiesList();
 
   const [propertyFilter, setPropertyFilter] = useState<string>("ALL");
@@ -37,6 +48,17 @@ export default function ExpensesPage() {
   });
   const expenses = useMemo(() => expensePage?.items ?? [], [expensePage]);
   const createExpense = useCreateExpense();
+
+  const voidExpenseMutation = useMutation({
+    mutationFn: async ({ id, reason }: { id: string; reason: string }) => {
+      await apiClient.post(`/expenses/${id}/void`, { reason });
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["expenses"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard-summary"] });
+    },
+  });
 
   const propertyMap = useMemo(() => {
     const map: Record<string, string> = {};
@@ -57,6 +79,13 @@ export default function ExpensesPage() {
   const [amountInput, setAmountInput] = useState<string>("0");
   const [modalError, setModalError] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [successBanner, setSuccessBanner] = useState<string | null>(null);
+
+  const [voidingExpense, setVoidingExpense] = useState<ExpenseItem | null>(
+    null
+  );
+  const [voidReason, setVoidReason] = useState("");
+  const [voidModalError, setVoidModalError] = useState<string | null>(null);
 
   const resolvedModalPropertyId =
     modalPropertyId ||
@@ -79,6 +108,15 @@ export default function ExpensesPage() {
     }
   };
 
+  const handleVoidModalChange = (nextOpen: boolean) => {
+    if (!nextOpen && voidExpenseMutation.isPending) return;
+    if (!nextOpen) {
+      setVoidingExpense(null);
+      setVoidReason("");
+      setVoidModalError(null);
+    }
+  };
+
   const filteredExpenses = useMemo(() => {
     if (categoryFilter === "ALL") return expenses;
     return expenses.filter((e) => e.category === categoryFilter);
@@ -88,8 +126,7 @@ export default function ExpensesPage() {
     e.preventDefault();
     if (createExpense.isPending) return;
     const cleanDesc = description.trim();
-    const parsedAmount =
-      amountInput.trim() === "" ? NaN : Number(amountInput);
+    const parsedAmount = amountInput.trim() === "" ? NaN : Number(amountInput);
 
     if (!resolvedModalPropertyId) {
       setModalError("Pilih properti pengeluaran terlebih dahulu.");
@@ -108,6 +145,7 @@ export default function ExpensesPage() {
 
     try {
       setErrorBanner(null);
+      setSuccessBanner(null);
       setModalError(null);
       await createExpense.mutateAsync({
         propertyId: resolvedModalPropertyId,
@@ -116,11 +154,43 @@ export default function ExpensesPage() {
         description: cleanDesc,
         amount: parsedAmount,
       });
+      setSuccessBanner("Pengeluaran operasional berhasil dicatat.");
       handleOpenChange(false);
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : "Gagal menyimpan pengeluaran.";
       setModalError(msg);
+      setErrorBanner(msg);
+    }
+  };
+
+  const handleConfirmVoid = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!voidingExpense || voidExpenseMutation.isPending) return;
+
+    const cleanReason = voidReason.trim();
+    if (cleanReason.length < 3) {
+      setVoidModalError("Alasan pembatalan wajib diisi minimal 3 karakter.");
+      return;
+    }
+
+    try {
+      setVoidModalError(null);
+      setErrorBanner(null);
+      setSuccessBanner(null);
+      await voidExpenseMutation.mutateAsync({
+        id: voidingExpense.id,
+        reason: cleanReason,
+      });
+      setSuccessBanner(
+        `Pengeluaran "${voidingExpense.description}" berhasil dibatalkan (VOID).`
+      );
+      setVoidingExpense(null);
+      setVoidReason("");
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Gagal membatalkan pengeluaran.";
+      setVoidModalError(msg);
       setErrorBanner(msg);
     }
   };
@@ -148,13 +218,30 @@ export default function ExpensesPage() {
     {
       key: "description",
       header: "Keterangan",
-      render: (row) => row.description,
+      render: (row) => (
+        <span
+          className={
+            isVoidedExpense(row.status)
+              ? "text-muted-foreground line-through"
+              : undefined
+          }
+        >
+          {row.description}
+        </span>
+      ),
     },
     {
       key: "amount",
       header: "Nominal",
       render: (row) => (
-        <span className="font-semibold">{formatRupiah(row.amount)}</span>
+        <span
+          className={`font-semibold ${isVoidedExpense(row.status)
+              ? "text-muted-foreground line-through"
+              : ""
+            }`}
+        >
+          {formatRupiah(row.amount)}
+        </span>
       ),
     },
     {
@@ -162,6 +249,37 @@ export default function ExpensesPage() {
       header: "Status",
       render: (row) => <StatusBadge status={row.status} />,
     },
+    ...(isAdmin
+      ? [
+        {
+          key: "actions",
+          header: "Aksi",
+          className: "text-right",
+          render: (row: ExpenseItem) =>
+            isVoidedExpense(row.status) ? (
+              <span className="text-xs text-muted-foreground">
+                Dibatalkan
+              </span>
+            ) : (
+              <Button
+                size="sm"
+                variant="outline"
+                className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                onClick={() => {
+                  setErrorBanner(null);
+                  setSuccessBanner(null);
+                  setVoidModalError(null);
+                  setVoidReason("");
+                  setVoidingExpense(row);
+                }}
+              >
+                <Ban className="mr-1.5 h-3.5 w-3.5" />
+                Void
+              </Button>
+            ),
+        },
+      ]
+      : []),
   ];
 
   return (
@@ -197,6 +315,7 @@ export default function ExpensesPage() {
           <Button
             onClick={() => {
               setErrorBanner(null);
+              setSuccessBanner(null);
               setModalPropertyId(
                 propertyFilter !== "ALL"
                   ? propertyFilter
@@ -214,6 +333,12 @@ export default function ExpensesPage() {
       {errorBanner && (
         <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
           {errorBanner}
+        </div>
+      )}
+
+      {successBanner && (
+        <div className="rounded-lg border border-emerald-300 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
+          {successBanner}
         </div>
       )}
 
@@ -240,6 +365,9 @@ export default function ExpensesPage() {
         data={filteredExpenses}
         keyExtractor={(row) => row.id}
         isLoading={isLoading}
+        rowClassName={(row) =>
+          isVoidedExpense(row.status) ? "bg-slate-50/70 opacity-70" : undefined
+        }
         emptyMessage="Belum ada pengeluaran operasional tercatat."
         pagination={{
           page: expensePage?.page ?? page,
@@ -253,6 +381,7 @@ export default function ExpensesPage() {
         }}
       />
 
+      {/* Modal Catat Pengeluaran */}
       <Dialog open={open} onOpenChange={handleOpenChange}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
@@ -275,7 +404,9 @@ export default function ExpensesPage() {
                 >
                   {properties.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.propertyCode ? `${p.propertyCode} — ${p.name}` : p.name}
+                      {p.propertyCode
+                        ? `${p.propertyCode} — ${p.name}`
+                        : p.name}
                     </option>
                   ))}
                 </select>
@@ -340,6 +471,69 @@ export default function ExpensesPage() {
                 {createExpense.isPending
                   ? "Menyimpan..."
                   : "Simpan Pengeluaran"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal Konfirmasi Void Pengeluaran */}
+      <Dialog
+        open={Boolean(voidingExpense)}
+        onOpenChange={handleVoidModalChange}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>Batalkan (Void) Pengeluaran?</DialogTitle>
+            <DialogDescription>
+              Pengeluaran{" "}
+              <strong>
+                {voidingExpense?.description} (
+                {formatRupiah(voidingExpense?.amount ?? 0)})
+              </strong>{" "}
+              akan ditandai sebagai <strong>VOID</strong> dan tetap tersimpan di
+              riwayat demi jejak audit keuangan.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleConfirmVoid} className="space-y-3.5">
+            {voidModalError && (
+              <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                {voidModalError}
+              </div>
+            )}
+            <div className="space-y-1">
+              <Label htmlFor="voidReasonInput">
+                Alasan Pembatalan (Wajib)
+              </Label>
+              <Textarea
+                id="voidReasonInput"
+                rows={3}
+                placeholder="Contoh: Salah input nominal / data duplikat / data uji coba..."
+                value={voidReason}
+                onChange={(e) => {
+                  setVoidReason(e.target.value);
+                  setVoidModalError(null);
+                }}
+                required
+              />
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => handleVoidModalChange(false)}
+                disabled={voidExpenseMutation.isPending}
+              >
+                Batal
+              </Button>
+              <Button
+                type="submit"
+                variant="destructive"
+                disabled={voidExpenseMutation.isPending}
+              >
+                {voidExpenseMutation.isPending
+                  ? "Memproses..."
+                  : "Konfirmasi Void"}
               </Button>
             </DialogFooter>
           </form>

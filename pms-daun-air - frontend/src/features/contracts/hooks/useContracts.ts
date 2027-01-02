@@ -56,15 +56,17 @@ export function useContractsPaginated(options: {
 export function useContractMutations() {
   const queryClient = useQueryClient();
 
-  const invalidateAll = () => {
-    queryClient.invalidateQueries({ queryKey: ["contracts"] });
-    queryClient.invalidateQueries({ queryKey: ["units"] });
-    queryClient.invalidateQueries({ queryKey: ["unit-detail"] });
-    queryClient.invalidateQueries({ queryKey: ["customers"] });
-    queryClient.invalidateQueries({ queryKey: ["invoices"] });
-    queryClient.invalidateQueries({ queryKey: ["dashboard-summary"] });
-  };
-
+  const invalidateAll = () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: ["contracts"] }),
+      queryClient.invalidateQueries({ queryKey: ["units"] }),
+      queryClient.invalidateQueries({ queryKey: ["unit-detail"] }),
+      queryClient.invalidateQueries({ queryKey: ["customers"] }),
+      queryClient.invalidateQueries({ queryKey: ["invoices"] }),
+      queryClient.invalidateQueries({ queryKey: ["dashboard-summary"] }),
+      queryClient.invalidateQueries({ queryKey: ["trash-dependencies"] }),
+    ]);
+    
   const createContractMutation = useMutation({
     mutationFn: (payload: CreateContractPayload) =>
       createRentalContract(payload),

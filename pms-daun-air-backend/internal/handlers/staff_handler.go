@@ -163,6 +163,10 @@ func (h *StaffHandler) Update(c fiber.Ctx) error {
 	status := strings.TrimSpace(strings.ToUpper(req.Status))
 	propertyID := int64(req.AssignedPropertyID)
 
+	if status != "" && status != "ACTIVE" && status != "INACTIVE" {
+		return models.SendError(c, fiber.StatusUnprocessableEntity, "VALIDATION_ERROR", "Status akun harus ACTIVE atau INACTIVE")
+	}
+
 	var validPropID *int64
 	if propertyID > 0 {
 		var exists int
@@ -220,6 +224,21 @@ func (h *StaffHandler) Update(c fiber.Ctx) error {
 		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Akun staff tidak ditemukan")
 	}
 
+	action := "UPDATE_STAFF"
+	if username == "" && validPropID == nil && passwordHash == nil && status != "" {
+		if status == "INACTIVE" {
+			action = "DEACTIVATE_STAFF"
+		} else {
+			action = "ACTIVATE_STAFF"
+		}
+	}
+
+	LogAudit(h.DB, tenantID, &adminID, "User", &id, action, nil, fiber.Map{
+		"username":           username,
+		"status":             status,
+		"assignedPropertyId": validPropID,
+	}, c.IP())
+
 	return models.SendSuccess(c, fiber.StatusOK, "Akun staff berhasil diperbarui", nil, nil)
 }
 
@@ -231,39 +250,67 @@ func (h *StaffHandler) Delete(c fiber.Ctx) error {
 		return models.SendError(c, fiber.StatusBadRequest, "INVALID_ID", "ID staff tidak valid")
 	}
 	if id == adminID {
-		return models.SendError(c, fiber.StatusForbidden, "FORBIDDEN", "Anda tidak dapat menonaktifkan akun Anda sendiri")
+		return models.SendError(c, fiber.StatusForbidden, "FORBIDDEN", "Anda tidak dapat menghapus akun Anda sendiri")
 	}
 
-	res, err := h.DB.Exec(`
-		UPDATE dbo.[User]
-		SET IsDeleted = 1, Status = 'INACTIVE', ModifiedDate = SYSDATETIME(), ModifiedBy = @p1
-		WHERE UserId = @p2 AND TenantId = @p3 AND IsDeleted = 0
+	var target struct {
+		Username string `db:"Username"`
+		Email    string `db:"Email"`
+		Status   string `db:"Status"`
+	}
+	err = h.DB.Get(&target, `
+		SELECT u.Username, u.Email, u.Status
+		FROM dbo.[User] u
+		WHERE u.UserId = @p1 AND u.TenantId = @p2 AND u.IsDeleted = 0
 		  AND EXISTS (
 		      SELECT 1 FROM dbo.UserRole ur
 		      INNER JOIN dbo.Role r ON ur.RoleId = r.RoleId
-		      WHERE ur.UserId = dbo.[User].UserId AND r.RoleCode IN ('STAFF', 'STAFF_OPERATIONAL')
+		      WHERE ur.UserId = u.UserId AND r.RoleCode IN ('STAFF', 'STAFF_OPERATIONAL')
 		  )
 		  AND NOT EXISTS (
 		      SELECT 1 FROM dbo.UserRole ur2
 		      INNER JOIN dbo.Role r2 ON ur2.RoleId = r2.RoleId
-		      WHERE ur2.UserId = dbo.[User].UserId AND r2.RoleCode IN ('ADMIN', 'SUPER_ADMIN', 'PROPERTY_ADMIN', 'FINANCE')
+		      WHERE ur2.UserId = u.UserId AND r2.RoleCode IN ('ADMIN', 'SUPER_ADMIN', 'PROPERTY_ADMIN', 'FINANCE')
 		  )
-	`, adminID, id, tenantID)
+	`, id, tenantID)
 	if err != nil {
-		log.Println("SQL ERROR Staff.Delete:", err)
-		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal menghapus akun staff")
+		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Akun staff tidak ditemukan")
+	}
+
+	tx, err := h.DB.Beginx()
+	if err != nil {
+		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal memulai transaksi")
+	}
+	defer tx.Rollback()
+
+	if _, err := tx.Exec(`DELETE FROM dbo.UserRole WHERE UserId = @p1`, id); err != nil {
+		log.Println("SQL ERROR Staff.Delete UserRole:", err)
+		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal menghapus relasi peran staff")
+	}
+
+	res, err := tx.Exec(`DELETE FROM dbo.[User] WHERE UserId = @p1 AND TenantId = @p2`, id, tenantID)
+	if err != nil {
+		log.Println("SQL ERROR Staff.Delete User:", err)
+		errMsg := strings.ToLower(err.Error())
+		if strings.Contains(errMsg, "reference constraint") || strings.Contains(errMsg, "foreign key") || strings.Contains(errMsg, "547") {
+			return models.SendError(c, fiber.StatusConflict, "HAS_DEPENDENCIES",
+				"Akun staff tidak dapat dihapus permanen karena masih memiliki riwayat aktivitas atau relasi data. Gunakan opsi Nonaktifkan.")
+		}
+		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal menghapus permanen akun staff")
 	}
 	if rows, _ := res.RowsAffected(); rows == 0 {
 		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Akun staff tidak ditemukan")
 	}
 
-	LogAudit(h.DB, tenantID, &adminID, "User", &id, "DELETE_STAFF", fiber.Map{
-		"status":    "ACTIVE",
-		"isDeleted": false,
-	}, fiber.Map{
-		"status":    "INACTIVE",
-		"isDeleted": true,
-	}, c.IP())
+	if err := tx.Commit(); err != nil {
+		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal menyelesaikan penghapusan akun staff")
+	}
 
-	return models.SendSuccess(c, fiber.StatusOK, "Akun staff berhasil dinonaktifkan", nil, nil)
+	LogAudit(h.DB, tenantID, &adminID, "User", &id, "PERMANENT_DELETE_STAFF", fiber.Map{
+		"username": target.Username,
+		"email":    target.Email,
+		"status":   target.Status,
+	}, nil, c.IP())
+
+	return models.SendSuccess(c, fiber.StatusOK, "Akun staff berhasil dihapus permanen", nil, nil)
 }

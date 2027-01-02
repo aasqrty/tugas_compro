@@ -43,6 +43,13 @@ export async function updateStaffAccount(
   await apiClient.put(`/staff/${id}`, payload);
 }
 
+export async function toggleStaffStatus(
+  id: string,
+  status: "ACTIVE" | "INACTIVE"
+): Promise<void> {
+  await apiClient.put(`/staff/${id}`, { status });
+}
+
 export async function deleteStaffAccount(id: string): Promise<void> {
   await apiClient.delete(`/staff/${id}`);
 }

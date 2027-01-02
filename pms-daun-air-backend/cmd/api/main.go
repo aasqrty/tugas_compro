@@ -13,10 +13,10 @@ import (
 
 	"github.com/gofiber/fiber/v3"
 	"github.com/gofiber/fiber/v3/middleware/cors"
+	"github.com/gofiber/fiber/v3/middleware/limiter"
 	"github.com/gofiber/fiber/v3/middleware/logger"
 	"github.com/gofiber/fiber/v3/middleware/recover"
 	"github.com/joho/godotenv"
-	"github.com/gofiber/fiber/v3/middleware/limiter"
 )
 
 func parseCORSOrigins(raw string) []string {
@@ -113,6 +113,7 @@ func main() {
 			"tenant":   "Daun Air Corp.",
 		}, nil)
 	})
+
 	loginLimiter := limiter.New(limiter.Config{
 		Max:        10,
 		Expiration: 1 * time.Minute,
@@ -126,30 +127,27 @@ func main() {
 		},
 	})
 	api.Post("/auth/login", loginLimiter, authHandler.Login)
-	
 
 	masterHandler := &handlers.MasterHandler{DB: db}
 	propertyHandler := &handlers.PropertyHandler{DB: db}
-
 	buildingHandler := &handlers.BuildingHandler{DB: db}
 	unitHandler := &handlers.UnitHandler{DB: db}
 	facilityHandler := &handlers.FacilityHandler{DB: db}
-
 	customerHandler := &handlers.CustomerHandler{DB: db}
-
 	contractHandler := &handlers.ContractHandler{DB: db}
 	invoiceHandler := &handlers.InvoiceHandler{DB: db}
 
 	complaintHandler := &handlers.ComplaintHandler{DB: db}
 	app.Get("/uploads/complaints/:filename", complaintHandler.ServeImage)
+
 	maintenanceHandler := &handlers.MaintenanceHandler{DB: db}
 	expenseHandler := &handlers.ExpenseHandler{DB: db}
 	staffHandler := &handlers.StaffHandler{DB: db}
 	staffRequestHandler := &handlers.StaffRequestHandler{DB: db}
 	notificationHandler := &handlers.NotificationHandler{DB: db}
 	auditLogHandler := &handlers.AuditLogHandler{DB: db}
+	dependencyHandler := &handlers.DependencyHandler{DB: db}
 
-	
 	// Protected Endpoints (Wajib Bearer JWT + Tenant Isolation)
 	protected := api.Group("", middleware.AuthRequired())
 	protected.Post("/auth/logout", authHandler.Logout)
@@ -186,7 +184,6 @@ func main() {
 	protected.Post("/properties", middleware.RequireRoles("ADMIN"), propertyHandler.Create)
 	protected.Put("/properties/:id", middleware.RequireRoles("ADMIN"), propertyHandler.Update)
 	protected.Delete("/properties/:id", middleware.RequireRoles("ADMIN"), propertyHandler.Delete)
-	
 	protected.Patch("/properties/:id/restore", middleware.RequireRoles("ADMIN"), propertyHandler.Restore)
 	protected.Delete("/properties/:id/permanent", middleware.RequireRoles("ADMIN"), propertyHandler.PermanentDelete)
 
@@ -197,11 +194,10 @@ func main() {
 	protected.Delete("/properties/:propertyId/buildings/:id", middleware.RequireRoles("ADMIN"), buildingHandler.Delete)
 	protected.Put("/buildings/:id", middleware.RequireRoles("ADMIN"), buildingHandler.Update)
 	protected.Delete("/buildings/:id", middleware.RequireRoles("ADMIN"), buildingHandler.Delete)
-
 	protected.Patch("/properties/:propertyId/buildings/:id/restore", middleware.RequireRoles("ADMIN"), buildingHandler.Restore)
- 	protected.Delete("/properties/:propertyId/buildings/:id/permanent", middleware.RequireRoles("ADMIN"), buildingHandler.PermanentDelete)
- 	protected.Patch("/buildings/:id/restore", middleware.RequireRoles("ADMIN"), buildingHandler.Restore)
- 	protected.Delete("/buildings/:id/permanent", middleware.RequireRoles("ADMIN"), buildingHandler.PermanentDelete)
+	protected.Delete("/properties/:propertyId/buildings/:id/permanent", middleware.RequireRoles("ADMIN"), buildingHandler.PermanentDelete)
+	protected.Patch("/buildings/:id/restore", middleware.RequireRoles("ADMIN"), buildingHandler.Restore)
+	protected.Delete("/buildings/:id/permanent", middleware.RequireRoles("ADMIN"), buildingHandler.PermanentDelete)
 
 	// Units CRUD (GET diizinkan bagi STAFF dengan isolasi assignedPropertyId, Write khusus ADMIN)
 	protected.Get("/units", middleware.RequireRoles("ADMIN", "STAFF"), unitHandler.List)
@@ -211,7 +207,7 @@ func main() {
 	protected.Put("/units/:id", middleware.RequireRoles("ADMIN"), unitHandler.Update)
 	protected.Delete("/units/:id", middleware.RequireRoles("ADMIN"), unitHandler.Delete)
 	protected.Patch("/units/:id/restore", middleware.RequireRoles("ADMIN"), unitHandler.Restore)
- 	protected.Delete("/units/:id/permanent", middleware.RequireRoles("ADMIN"), unitHandler.PermanentDelete)
+	protected.Delete("/units/:id/permanent", middleware.RequireRoles("ADMIN"), unitHandler.PermanentDelete)
 
 	// Facilities CRUD (GET properti terisolasi bagi STAFF untuk form Maintenance, Write khusus ADMIN)
 	protected.Get("/properties/:id/facilities", middleware.RequireRoles("ADMIN", "STAFF"), facilityHandler.ListByProperty)
@@ -219,9 +215,14 @@ func main() {
 	protected.Delete("/facilities/:id", middleware.RequireRoles("ADMIN"), facilityHandler.Delete)
 	protected.Put("/facilities/:id", middleware.RequireRoles("ADMIN"), facilityHandler.Update)
 	protected.Patch("/facilities/:id", middleware.RequireRoles("ADMIN"), facilityHandler.Update)
-
 	protected.Patch("/facilities/:id/restore", middleware.RequireRoles("ADMIN"), facilityHandler.Restore)
- 	protected.Delete("/facilities/:id/permanent", middleware.RequireRoles("ADMIN"), facilityHandler.PermanentDelete)
+	protected.Delete("/facilities/:id/permanent", middleware.RequireRoles("ADMIN"), facilityHandler.PermanentDelete)
+
+	// Dependency Inspector untuk Tempat Sampah (Khusus ADMIN)
+	protected.Get("/properties/:id/dependencies", middleware.RequireRoles("ADMIN"), dependencyHandler.GetPropertyDependencies)
+	protected.Get("/buildings/:id/dependencies", middleware.RequireRoles("ADMIN"), dependencyHandler.GetBuildingDependencies)
+	protected.Get("/units/:id/dependencies", middleware.RequireRoles("ADMIN"), dependencyHandler.GetUnitDependencies)
+	protected.Get("/facilities/:id/dependencies", middleware.RequireRoles("ADMIN"), dependencyHandler.GetFacilityDependencies)
 
 	// Customers CRUD & Emergency Contacts (Write langsung khusus ADMIN; STAFF wajib via /staff-requests)
 	protected.Get("/customers", middleware.RequireRoles("ADMIN", "STAFF"), customerHandler.List)
@@ -238,6 +239,7 @@ func main() {
 	protected.Post("/contracts", middleware.RequireRoles("ADMIN"), contractHandler.Create)
 	protected.Post("/properties/:id/contracts", middleware.RequireRoles("ADMIN"), contractHandler.Create)
 	protected.Post("/contracts/:id/terminate", middleware.RequireRoles("ADMIN"), contractHandler.Terminate)
+	protected.Delete("/contracts/:id", middleware.RequireRoles("ADMIN"), contractHandler.Delete)
 	protected.Post("/stays/check-in", middleware.RequireRoles("ADMIN"), contractHandler.CheckInStay)
 	protected.Patch("/stays/:id/check-out", middleware.RequireRoles("ADMIN"), contractHandler.CheckOutStay)
 
@@ -250,6 +252,8 @@ func main() {
 	protected.Patch("/invoices/:id/issue", middleware.RequireRoles("ADMIN"), invoiceHandler.Issue)
 	protected.Post("/invoices/:id/payments", middleware.RequireRoles("ADMIN"), invoiceHandler.RecordPayment)
 	protected.Post("/payments", middleware.RequireRoles("ADMIN"), invoiceHandler.RecordPayment)
+	protected.Post("/invoices/:id/void", middleware.RequireRoles("ADMIN"), invoiceHandler.Void)
+	protected.Post("/invoices/:id/cancel", middleware.RequireRoles("ADMIN"), invoiceHandler.Void)
 
 	// Complaints CRUD (Write langsung khusus ADMIN; STAFF wajib via /staff-requests)
 	protected.Get("/complaints", middleware.RequireRoles("ADMIN", "STAFF"), complaintHandler.List)
@@ -262,6 +266,7 @@ func main() {
 	protected.Patch("/complaints/:id", middleware.RequireRoles("ADMIN"), complaintHandler.Update)
 	protected.Patch("/complaints/:id/status", middleware.RequireRoles("ADMIN"), complaintHandler.Update)
 	protected.Patch("/complaints/:id/resolve", middleware.RequireRoles("ADMIN"), complaintHandler.Resolve)
+	protected.Delete("/complaints/:id", middleware.RequireRoles("ADMIN"), complaintHandler.Delete)
 	protected.Get("/master-complaints", middleware.RequireRoles("ADMIN"), complaintHandler.MasterList)
 	protected.Post("/complaints/:id/image", middleware.RequireRoles("ADMIN"), complaintHandler.UploadImage)
 
@@ -275,11 +280,17 @@ func main() {
 	protected.Post("/maintenance-requests", middleware.RequireRoles("ADMIN"), maintenanceHandler.Create)
 	protected.Post("/properties/:id/maintenances", middleware.RequireRoles("ADMIN"), maintenanceHandler.Create)
 	protected.Put("/maintenances/:id", middleware.RequireRoles("ADMIN"), maintenanceHandler.Update)
+	protected.Delete("/maintenance/:id", middleware.RequireRoles("ADMIN"), maintenanceHandler.Delete)
+	protected.Delete("/maintenances/:id", middleware.RequireRoles("ADMIN"), maintenanceHandler.Delete)
+	protected.Delete("/maintenance-requests/:id", middleware.RequireRoles("ADMIN"), maintenanceHandler.Delete)
 	protected.Patch("/maintenances/:id", middleware.RequireRoles("ADMIN"), maintenanceHandler.Update)
 	protected.Patch("/maintenances/:id/status", middleware.RequireRoles("ADMIN"), maintenanceHandler.Update)
 	protected.Put("/maintenance-requests/:id", middleware.RequireRoles("ADMIN"), maintenanceHandler.Update)
 	protected.Patch("/maintenance-requests/:id", middleware.RequireRoles("ADMIN"), maintenanceHandler.Update)
 	protected.Patch("/maintenance-requests/:id/status", middleware.RequireRoles("ADMIN"), maintenanceHandler.Update)
+	protected.Post("/maintenance/:id/cancel", middleware.RequireRoles("ADMIN"), maintenanceHandler.Cancel)
+	protected.Post("/maintenances/:id/cancel", middleware.RequireRoles("ADMIN"), maintenanceHandler.Cancel)
+	protected.Post("/maintenance-requests/:id/cancel", middleware.RequireRoles("ADMIN"), maintenanceHandler.Cancel)
 
 	// Expenses CRUD (Khusus ADMIN)
 	protected.Get("/expenses", middleware.RequireRoles("ADMIN"), expenseHandler.List)
@@ -287,6 +298,7 @@ func main() {
 	protected.Post("/expenses", middleware.RequireRoles("ADMIN"), expenseHandler.Create)
 	protected.Post("/properties/:id/expenses", middleware.RequireRoles("ADMIN"), expenseHandler.Create)
 	protected.Put("/expenses/:id", middleware.RequireRoles("ADMIN"), expenseHandler.Update)
+	protected.Post("/expenses/:id/void", middleware.RequireRoles("ADMIN"), expenseHandler.Void)
 	protected.Delete("/expenses/:id", middleware.RequireRoles("ADMIN"), expenseHandler.Delete)
 
 	// Staff Account Management (Khusus ADMIN)
@@ -303,6 +315,4 @@ func main() {
 
 	log.Printf("Server berjalan di http://localhost:%s/api/v1", port)
 	log.Fatal(app.Listen(":" + port))
-
-
 }

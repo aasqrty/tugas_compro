@@ -1,11 +1,28 @@
 import { useMemo, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
-import { CheckCircle2, Image as ImageIcon, Plus, Upload } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  AlertCircle,
+  CheckCircle2,
+  Image as ImageIcon,
+  Plus,
+  Sparkles,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import {
   Dialog,
   DialogContent,
@@ -14,9 +31,24 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { DataTable, type ColumnDef } from "@/components/ui/DataTable";
+import apiClient from "@/lib/axios";
 import { formatDateID } from "@/lib/date";
 import { useAuthStore } from "@/stores/auth-store";
+import { useContracts } from "@/features/contracts/hooks/useContracts";
+import {
+  createMasterItem,
+  fetchMasterItems,
+  type MasterDataItem,
+} from "@/features/master-data/api/master.api";
+import {
+  fetchBuildingsByProperty,
+  fetchUnitsByProperty,
+} from "@/features/properties/api/property.api";
 import { usePropertiesList } from "@/features/properties/hooks/useProperties";
+import type {
+  BuildingItem,
+  UnitItem,
+} from "@/features/properties/types/property.types";
 import {
   createStaffRequest,
   type StaffRequestItem,
@@ -50,10 +82,198 @@ type ComplaintTableRow = ComplaintItem & {
   };
 };
 
+interface RegisteredResidentOption {
+  customerId?: string;
+  name: string;
+  isPrimary: boolean;
+  contractNumber?: string;
+}
+
+const EMPTY_BUILDINGS: BuildingItem[] = [];
+const EMPTY_UNITS: UnitItem[] = [];
+const EMPTY_MASTER_CATEGORIES: MasterDataItem[] = [];
+
+const STANDARD_COMPLAINT_CATEGORIES = [
+  {
+    typeCode: "CMP-FAC",
+    typeName: "Kerusakan Fasilitas",
+    description:
+      "AC, keran/selang bocor, pintu, perabot, atau fasilitas fisik rusak.",
+  },
+  {
+    typeCode: "CMP-UTL",
+    typeName: "Utilitas (Listrik, Air & Wi-Fi)",
+    description: "Gangguan listrik, pasokan air, dan jaringan internet/Wi-Fi.",
+  },
+  {
+    typeCode: "CMP-CLN",
+    typeName: "Kebersihan & Hama",
+    description:
+      "Tikus, kecoa, serangga, sampah, bau, atau kebersihan area.",
+  },
+  {
+    typeCode: "CMP-CMF",
+    typeName: "Kenyamanan & Ketertiban",
+    description: "Kebisingan, asap rokok, parkir, atau ketertiban penghuni.",
+  },
+  {
+    typeCode: "CMP-SEC",
+    typeName: "Keamanan & Akses",
+    description: "Gerbang, kartu akses, CCTV, atau laporan kehilangan.",
+  },
+  {
+    typeCode: "CMP-ADM",
+    typeName: "Administrasi & Layanan",
+    description: "Kendala tagihan, kontrak, check-in/out, atau layanan staf.",
+  },
+  {
+    typeCode: "CMP-OTH",
+    typeName: "Lainnya",
+    description: "Keluhan operasional lain di luar kategori utama.",
+  },
+] as const;
+
+const CATEGORY_KEYWORD_RULES: Array<{ matchLabel: string; keywords: string[] }> =
+  [
+    {
+      matchLabel: "kebersihan",
+      keywords: [
+        "tikus",
+        "kecoa",
+        "semut",
+        "nyamuk",
+        "serangga",
+        "hewan",
+        "kucing",
+        "cicak",
+        "rayap",
+        "kotor",
+        "bau",
+        "sampah",
+        "jorok",
+      ],
+    },
+    {
+      matchLabel: "utilitas",
+      keywords: [
+        "listrik",
+        "mati lampu",
+        "token",
+        "colokan",
+        "stop kontak",
+        "wifi",
+        "wi-fi",
+        "internet",
+        "sinyal",
+        "air mati",
+        "air keruh",
+        "air kecil",
+        "pompa",
+      ],
+    },
+    {
+      matchLabel: "kenyamanan",
+      keywords: [
+        "berisik",
+        "ribut",
+        "bising",
+        "gaduh",
+        "musik",
+        "lagu",
+        "volume",
+        "rokok",
+        "asap",
+        "parkir",
+        "tetangga",
+        "tamu",
+        "tenang",
+      ],
+    },
+    {
+      matchLabel: "keamanan",
+      keywords: [
+        "gerbang",
+        "kartu akses",
+        "cctv",
+        "hilang",
+        "maling",
+        "pencurian",
+        "satpam",
+        "security",
+        "gembok",
+      ],
+    },
+    {
+      matchLabel: "administrasi",
+      keywords: [
+        "tagihan",
+        "invoice",
+        "bayar",
+        "pembayaran",
+        "kontrak",
+        "check-in",
+        "checkout",
+        "deposit",
+        "staff",
+        "pelayanan",
+      ],
+    },
+    {
+      matchLabel: "kerusakan",
+      keywords: [
+        "ac",
+        "bocor",
+        "selang",
+        "keran",
+        "kran",
+        "shower",
+        "wc",
+        "kloset",
+        "toilet",
+        "pintu",
+        "jendela",
+        "kasur",
+        "lemari",
+        "lampu",
+        "rusak",
+        "pecah",
+        "macet",
+      ],
+    },
+  ];
+
+function getMasterCategoryLabel(cat: MasterDataItem): string {
+  const raw = cat as MasterDataItem & { categoryName?: string };
+  return (raw.name || raw.typeName || raw.categoryName || "").trim();
+}
+
+function suggestMasterCategory(
+  text: string,
+  categories: MasterDataItem[]
+): MasterDataItem | null {
+  const lower = text.trim().toLowerCase();
+  if (lower.length < 3 || categories.length === 0) return null;
+
+  for (const rule of CATEGORY_KEYWORD_RULES) {
+    if (rule.keywords.some((kw) => lower.includes(kw))) {
+      const matched = categories.find((cat) =>
+        getMasterCategoryLabel(cat).toLowerCase().includes(rule.matchLabel)
+      );
+      if (matched) return matched;
+    }
+  }
+  return null;
+}
+
 function normalizeSeverity(raw?: unknown): ComplaintSeverity {
   const s = String(raw ?? "MEDIUM").toUpperCase();
   if (s === "LOW" || s === "HIGH" || s === "CRITICAL") return s;
   return "MEDIUM";
+}
+
+function isDeletableComplaintStatus(status?: string): boolean {
+  const upper = (status ?? "").trim().toUpperCase();
+  return upper === "RESOLVED" || upper === "CLOSED" || upper === "CANCELLED";
 }
 
 function buildSyntheticComplaintRow(
@@ -124,7 +344,80 @@ export default function ComplaintsPage() {
     () => complaintPage?.items ?? [],
     [complaintPage]
   );
+
+  // Ambil daftar kategori keluhan resmi dari Master Data (selalu fresh)
+  const {
+    data: rawMasterCategories = EMPTY_MASTER_CATEGORIES,
+    isLoading: isCategoriesLoading,
+    refetch: refetchCategories,
+  } = useQuery({
+    queryKey: ["master", "complaint-categories"],
+    queryFn: () => fetchMasterItems("complaint-categories"),
+    staleTime: 0,
+    refetchOnMount: "always",
+  });
+
+  const activeMasterCategories = useMemo(
+    () => rawMasterCategories.filter((cat) => cat.isActive !== false),
+    [rawMasterCategories]
+  );
+
+  const missingStandardCategories = useMemo(() => {
+    const existingNames = new Set(
+      rawMasterCategories.map((c) => getMasterCategoryLabel(c).toLowerCase())
+    );
+    return STANDARD_COMPLAINT_CATEGORIES.filter(
+      (std) => !existingNames.has(std.typeName.toLowerCase())
+    );
+  }, [rawMasterCategories]);
+
+  const [seedingCategories, setSeedingCategories] = useState(false);
+
+  const handleSeedStandardCategories = async () => {
+    if (!isAdmin || seedingCategories || missingStandardCategories.length === 0)
+      return;
+    try {
+      setSeedingCategories(true);
+      setCreateModalError(null);
+      for (const cat of missingStandardCategories) {
+        await createMasterItem("complaint-categories", {
+          typeCode: cat.typeCode,
+          typeName: cat.typeName,
+          description: cat.description,
+          isActive: true,
+        });
+      }
+      await queryClient.invalidateQueries({
+        queryKey: ["master", "complaint-categories"],
+      });
+      await queryClient.invalidateQueries({
+        queryKey: ["master-complaints"],
+      });
+    } catch (err) {
+      setCreateModalError(
+        err instanceof Error
+          ? err.message
+          : "Gagal menambahkan kategori standar ke Master Data."
+      );
+    } finally {
+      setSeedingCategories(false);
+    }
+  };
+
   const { createMutation, resolveMutation } = useComplaintMutations();
+
+  const deleteComplaintMutation = useMutation({
+    mutationFn: async (complaintId: string) => {
+      await apiClient.delete(`/complaints/${complaintId}`);
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["complaints"] });
+      void queryClient.invalidateQueries({ queryKey: ["master-complaints"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard-summary"] });
+      void queryClient.invalidateQueries({ queryKey: ["trash-dependencies"] });
+    },
+  });
 
   const propertyMap = useMemo(() => {
     const map: Record<string, string> = {};
@@ -136,9 +429,10 @@ export default function ComplaintsPage() {
 
   const [openCreate, setOpenCreate] = useState(false);
   const [modalPropertyId, setModalPropertyId] = useState<string>("");
-  const [categoryName, setCategoryName] = useState("AC & Pendingin");
+  const [modalBuildingId, setModalBuildingId] = useState<string>("ALL");
+  const [selectedUnitId, setSelectedUnitId] = useState<string>("");
+  const [selectedCategoryId, setSelectedCategoryId] = useState<string>("");
   const [reporterName, setReporterName] = useState("");
-  const [unitCode, setUnitCode] = useState("");
   const [severity, setSeverity] = useState<ComplaintSeverity>("MEDIUM");
   const [description, setDescription] = useState("");
   const [imageFile, setImageFile] = useState<File | null>(null);
@@ -151,6 +445,8 @@ export default function ComplaintsPage() {
   const [resolvingTicket, setResolvingTicket] = useState<ComplaintItem | null>(
     null
   );
+  const [deletingComplaint, setDeletingComplaint] =
+    useState<ComplaintItem | null>(null);
   const [investigationNotes, setInvestigationNotes] = useState("");
   const [resolutionSummary, setResolutionSummary] = useState("");
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -159,10 +455,123 @@ export default function ComplaintsPage() {
 
   const resolvedCreatePropertyId = isAdmin
     ? modalPropertyId ||
-      (propertyFilter !== "ALL"
-        ? propertyFilter
-        : properties[0]?.id ?? activePropertyId)
+    (propertyFilter !== "ALL"
+      ? propertyFilter
+      : properties[0]?.id ?? activePropertyId)
     : assignedPropertyId;
+
+  const {
+    data: modalBuildings = EMPTY_BUILDINGS,
+    isLoading: isModalBuildingsLoading,
+  } = useQuery({
+    queryKey: ["buildings", resolvedCreatePropertyId],
+    queryFn: () => fetchBuildingsByProperty(resolvedCreatePropertyId),
+    enabled: openCreate && Boolean(resolvedCreatePropertyId),
+    staleTime: 5 * 60 * 1000,
+  });
+
+  const { data: modalUnits = EMPTY_UNITS, isLoading: isModalUnitsLoading } =
+    useQuery({
+      queryKey: ["units", resolvedCreatePropertyId],
+      queryFn: () => fetchUnitsByProperty(resolvedCreatePropertyId),
+      enabled: openCreate && Boolean(resolvedCreatePropertyId),
+      staleTime: 60 * 1000,
+    });
+
+  const { data: modalContracts = [] } = useContracts(resolvedCreatePropertyId);
+
+  const registeredResidentsByUnitCode = useMemo(() => {
+    const map: Record<string, RegisteredResidentOption[]> = {};
+
+    const addOption = (code: string, option: RegisteredResidentOption) => {
+      const key = code.trim().toUpperCase();
+      if (!key || !option.name.trim()) return;
+      if (!map[key]) map[key] = [];
+      const exists = map[key].some(
+        (item) => item.name.toLowerCase() === option.name.trim().toLowerCase()
+      );
+      if (!exists) {
+        map[key].push({ ...option, name: option.name.trim() });
+      }
+    };
+
+    for (const c of modalContracts) {
+      if (c.contractStatus !== "ACTIVE" || !c.unitCode) continue;
+      for (const m of c.members ?? []) {
+        if (m.customerName) {
+          const rawMember = m as unknown as Record<string, unknown>;
+          const cid =
+            typeof rawMember.customerId === "string" ||
+              typeof rawMember.customerId === "number"
+              ? String(rawMember.customerId)
+              : undefined;
+          addOption(c.unitCode, {
+            customerId: cid,
+            name: m.customerName,
+            isPrimary: Boolean(m.isPrimary),
+            contractNumber: c.contractNumber,
+          });
+        }
+      }
+    }
+
+    for (const u of modalUnits) {
+      if (u.unitCode && u.currentTenantName) {
+        addOption(u.unitCode, {
+          name: u.currentTenantName,
+          isPrimary: true,
+        });
+      }
+    }
+
+    return map;
+  }, [modalContracts, modalUnits]);
+
+  const hasUnassignedUnits = useMemo(
+    () => modalUnits.some((u) => !u.buildingId),
+    [modalUnits]
+  );
+
+  const filteredModalUnits = useMemo(() => {
+    if (modalBuildingId === "ALL") return modalUnits;
+    if (modalBuildingId === "UNASSIGNED") {
+      return modalUnits.filter((u) => !u.buildingId);
+    }
+    return modalUnits.filter((u) => u.buildingId === modalBuildingId);
+  }, [modalUnits, modalBuildingId]);
+
+  const selectedUnit = useMemo(
+    () => modalUnits.find((u) => u.id === selectedUnitId) ?? null,
+    [modalUnits, selectedUnitId]
+  );
+
+  const validReportersForUnit = useMemo(() => {
+    if (!selectedUnit?.unitCode) return [];
+    return (
+      registeredResidentsByUnitCode[selectedUnit.unitCode.trim().toUpperCase()] ??
+      []
+    );
+  }, [selectedUnit, registeredResidentsByUnitCode]);
+
+  const selectedReporterObj = useMemo(() => {
+    if (!reporterName.trim()) return null;
+    return (
+      validReportersForUnit.find(
+        (r) => r.name.toLowerCase() === reporterName.trim().toLowerCase()
+      ) ?? null
+    );
+  }, [reporterName, validReportersForUnit]);
+
+  const selectedMasterCategory = useMemo(
+    () =>
+      activeMasterCategories.find((c) => c.id === selectedCategoryId) ?? null,
+    [activeMasterCategories, selectedCategoryId]
+  );
+
+  const suggestedCategory = useMemo(
+    () => suggestMasterCategory(description, activeMasterCategories),
+    [description, activeMasterCategories]
+  );
 
   const displayComplaints = useMemo<ComplaintTableRow[]>(() => {
     if (!isStaff) return complaints;
@@ -170,14 +579,14 @@ export default function ComplaintsPage() {
     const pendingRows =
       page === 1
         ? pendingCreateRequests.map((req) =>
-            buildSyntheticComplaintRow(req, "CREATE_PENDING")
-          )
+          buildSyntheticComplaintRow(req, "CREATE_PENDING")
+        )
         : [];
     const rejectedRows =
       page === 1
         ? rejectedCreateRequests.map((req) =>
-            buildSyntheticComplaintRow(req, "CREATE_REJECTED")
-          )
+          buildSyntheticComplaintRow(req, "CREATE_REJECTED")
+        )
         : [];
     const mappedExisting = complaints.map<ComplaintTableRow>((row) => {
       const matched = pendingTargetRequests.find(
@@ -204,9 +613,10 @@ export default function ComplaintsPage() {
   ]);
 
   const resetCreateForm = () => {
-    setCategoryName("AC & Pendingin");
+    setModalBuildingId("ALL");
+    setSelectedUnitId("");
+    setSelectedCategoryId("");
     setReporterName("");
-    setUnitCode("");
     setSeverity("MEDIUM");
     setDescription("");
     setCreateModalError(null);
@@ -217,9 +627,40 @@ export default function ComplaintsPage() {
 
   const handleOpenCreateChange = (nextOpen: boolean) => {
     setOpenCreate(nextOpen);
-    if (!nextOpen) {
+    if (nextOpen) {
+      void refetchCategories();
+    } else {
       resetCreateForm();
     }
+  };
+
+  const handleModalPropertyChange = (nextPropId: string) => {
+    setModalPropertyId(nextPropId);
+    setModalBuildingId("ALL");
+    setSelectedUnitId("");
+    setReporterName("");
+    setCreateModalError(null);
+  };
+
+  const handleModalBuildingChange = (nextBldId: string) => {
+    setModalBuildingId(nextBldId);
+    setSelectedUnitId("");
+    setReporterName("");
+    setCreateModalError(null);
+  };
+
+  const handleModalUnitChange = (nextUnitId: string) => {
+    setSelectedUnitId(nextUnitId);
+    setCreateModalError(null);
+    const chosen = modalUnits.find((u) => u.id === nextUnitId);
+    if (!chosen) {
+      setReporterName("");
+      return;
+    }
+    const residents =
+      registeredResidentsByUnitCode[chosen.unitCode.trim().toUpperCase()] ?? [];
+    const primary = residents.find((r) => r.isPrimary) ?? residents[0];
+    setReporterName(primary ? primary.name : "");
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -268,7 +709,32 @@ export default function ComplaintsPage() {
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSaving) return;
-    if (!reporterName.trim() || !unitCode.trim() || !description.trim()) return;
+
+    if (!selectedUnit) {
+      setCreateModalError("Pilih unit kamar yang terdaftar terlebih dahulu.");
+      return;
+    }
+    if (!selectedReporterObj) {
+      setCreateModalError(
+        "Nama pelapor harus dipilih dari penghuni aktif yang terdaftar pada unit ini."
+      );
+      return;
+    }
+    if (!selectedMasterCategory) {
+      setCreateModalError(
+        "Pilih kategori keluhan dari Master Data terlebih dahulu."
+      );
+      return;
+    }
+    if (!description.trim()) {
+      setCreateModalError("Deskripsi keluhan wajib diisi.");
+      return;
+    }
+
+    const validUnitCode = selectedUnit.unitCode;
+    const cleanReporter = selectedReporterObj.name;
+    const categoryLabel = getMasterCategoryLabel(selectedMasterCategory);
+
     try {
       setErrorBanner(null);
       setCreateModalError(null);
@@ -289,12 +755,16 @@ export default function ComplaintsPage() {
           propertyId: assignedPropertyId,
           entityType: "COMPLAINT",
           actionType: "CREATE",
-          summary: `Keluhan Unit ${unitCode.trim()} - ${categoryName.trim()} (${reporterName.trim()})`,
+          summary: `Keluhan Unit ${validUnitCode} - ${categoryLabel} (${cleanReporter})`,
           payload: {
             propertyId: assignedPropertyId,
-            categoryName: categoryName.trim(),
-            reporterName: reporterName.trim(),
-            unitCode: unitCode.trim(),
+            complaintCategoryId: selectedMasterCategory.id,
+            categoryName: categoryLabel,
+            ...(selectedReporterObj.customerId
+              ? { reporterCustomerId: selectedReporterObj.customerId }
+              : {}),
+            reporterName: cleanReporter,
+            unitCode: validUnitCode,
             severity,
             description: description.trim(),
             ...(draftImageUrl ? { imageUrl: draftImageUrl } : {}),
@@ -310,9 +780,13 @@ export default function ComplaintsPage() {
 
       const created = await createMutation.mutateAsync({
         propertyId: resolvedCreatePropertyId,
-        categoryName: categoryName.trim(),
-        reporterName: reporterName.trim(),
-        unitCode: unitCode.trim(),
+        complaintCategoryId: selectedMasterCategory.id,
+        categoryName: categoryLabel,
+        ...(selectedReporterObj.customerId
+          ? { reporterCustomerId: selectedReporterObj.customerId }
+          : {}),
+        reporterName: cleanReporter,
+        unitCode: validUnitCode,
         severity,
         description: description.trim(),
       });
@@ -487,7 +961,7 @@ export default function ComplaintsPage() {
             </Button>
           );
         }
-        return row.status !== "RESOLVED" ? (
+        return !isDeletableComplaintStatus(row.status) ? (
           <Button
             size="sm"
             variant="outline"
@@ -506,34 +980,54 @@ export default function ComplaintsPage() {
             {isAdmin ? "Selesaikan" : "Ajukan Selesai"}
           </Button>
         ) : (
-          <span className="text-xs text-muted-foreground">
-            {row.resolutionSummary}
-          </span>
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {row.resolutionSummary && (
+              <span className="max-w-44 truncate text-xs text-muted-foreground">
+                {row.resolutionSummary}
+              </span>
+            )}
+            {isAdmin && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                disabled={deleteComplaintMutation.isPending}
+                onClick={() => {
+                  setErrorBanner(null);
+                  setRequestNotice(null);
+                  setDeletingComplaint(row);
+                }}
+              >
+                <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+                Hapus
+              </Button>
+            )}
+          </div>
         );
       },
     },
     ...(isStaff
       ? [
-          {
-            key: "requestStatus",
-            header: "Status Request",
-            className: "text-right",
-            render: (row: ComplaintTableRow) =>
-              row._requestMeta ? (
-                <StaffRequestStatusCell
-                  variant={row._requestMeta.variant}
-                  request={row._requestMeta.request}
-                  onDelete={(req) => {
-                    clearDeleteError();
-                    setDeletingRequest(req);
-                  }}
-                  isDeleting={isDeletingRequest}
-                />
-              ) : (
-                <StaffRequestStatusCell variant="APPROVED" />
-              ),
-          },
-        ]
+        {
+          key: "requestStatus",
+          header: "Status Request",
+          className: "text-right",
+          render: (row: ComplaintTableRow) =>
+            row._requestMeta ? (
+              <StaffRequestStatusCell
+                variant={row._requestMeta.variant}
+                request={row._requestMeta.request}
+                onDelete={(req) => {
+                  clearDeleteError();
+                  setDeletingRequest(req);
+                }}
+                isDeleting={isDeletingRequest}
+              />
+            ) : (
+              <StaffRequestStatusCell variant="APPROVED" />
+            ),
+        },
+      ]
       : []),
   ];
 
@@ -612,7 +1106,7 @@ export default function ComplaintsPage() {
         isLoading={isLoading || isRequestsLoading}
         rowClassName={(row) =>
           row._requestMeta?.variant === "CREATE_PENDING" ||
-          row._requestMeta?.variant === "TARGET_PENDING"
+            row._requestMeta?.variant === "TARGET_PENDING"
             ? "bg-amber-50/40"
             : undefined
         }
@@ -631,7 +1125,7 @@ export default function ComplaintsPage() {
 
       {/* Modal Laporkan Keluhan */}
       <Dialog open={openCreate} onOpenChange={handleOpenCreateChange}>
-        <DialogContent className="sm:max-w-md">
+        <DialogContent className="sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>
               {isAdmin
@@ -646,41 +1140,179 @@ export default function ComplaintsPage() {
               </div>
             )}
 
-            {isAdmin && properties.length > 0 && (
+            {/* Pilihan Berjenjang: Properti -> Gedung -> Unit -> Penghuni Terdaftar */}
+            <div className="space-y-3 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] p-3">
+              {isAdmin && properties.length > 0 && (
+                <div className="space-y-1">
+                  <Label htmlFor="complaintPropertySelect">Properti</Label>
+                  <select
+                    id="complaintPropertySelect"
+                    value={resolvedCreatePropertyId}
+                    onChange={(e) => handleModalPropertyChange(e.target.value)}
+                    className="flex h-9 w-full rounded-lg border border-input bg-white px-2.5 text-sm"
+                  >
+                    {properties.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.propertyCode
+                          ? `${p.propertyCode} — ${p.name}`
+                          : p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-3">
+                <div className="space-y-1">
+                  <Label htmlFor="complaintBuildingSelect">Gedung</Label>
+                  <select
+                    id="complaintBuildingSelect"
+                    value={modalBuildingId}
+                    onChange={(e) => handleModalBuildingChange(e.target.value)}
+                    disabled={isModalBuildingsLoading}
+                    className="flex h-9 w-full rounded-lg border border-input bg-white px-2.5 text-sm disabled:opacity-60"
+                  >
+                    <option value="ALL">
+                      {isModalBuildingsLoading
+                        ? "Memuat gedung..."
+                        : "Semua Gedung"}
+                    </option>
+                    {modalBuildings.map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.name} ({b.buildingCode})
+                      </option>
+                    ))}
+                    {hasUnassignedUnits && (
+                      <option value="UNASSIGNED">Tanpa Gedung</option>
+                    )}
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <Label htmlFor="complaintUnitSelect">Unit Kamar</Label>
+                  <select
+                    id="complaintUnitSelect"
+                    value={selectedUnitId}
+                    onChange={(e) => handleModalUnitChange(e.target.value)}
+                    disabled={
+                      isModalUnitsLoading || filteredModalUnits.length === 0
+                    }
+                    required
+                    className="flex h-9 w-full rounded-lg border border-input bg-white px-2.5 text-sm disabled:opacity-60"
+                  >
+                    <option value="">
+                      {isModalUnitsLoading
+                        ? "Memuat unit..."
+                        : filteredModalUnits.length === 0
+                          ? "Belum ada unit terdaftar"
+                          : "-- Pilih Unit --"}
+                    </option>
+                    {filteredModalUnits.map((u) => {
+                      const unitResidents =
+                        registeredResidentsByUnitCode[
+                        u.unitCode.trim().toUpperCase()
+                        ] ?? [];
+                      const labelTenant =
+                        unitResidents[0]?.name || u.currentTenantName;
+                      return (
+                        <option key={u.id} value={u.id}>
+                          {u.unitCode} — {u.unitTypeName}
+                          {labelTenant
+                            ? ` (${labelTenant})`
+                            : " (Belum berpenghuni)"}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              </div>
+
               <div className="space-y-1">
-                <Label htmlFor="complaintPropertySelect">Properti</Label>
+                <Label htmlFor="complaintReporterSelect">
+                  Nama Pelapor (Penghuni Terdaftar)
+                </Label>
                 <select
-                  id="complaintPropertySelect"
-                  value={resolvedCreatePropertyId}
-                  onChange={(e) => setModalPropertyId(e.target.value)}
-                  className="flex h-8 w-full rounded-lg border border-input bg-background px-2.5 text-sm"
+                  id="complaintReporterSelect"
+                  value={reporterName}
+                  onChange={(e) => {
+                    setReporterName(e.target.value);
+                    setCreateModalError(null);
+                  }}
+                  disabled={!selectedUnit || validReportersForUnit.length === 0}
+                  required
+                  className="flex h-9 w-full rounded-lg border border-input bg-white px-2.5 text-sm disabled:bg-slate-100 disabled:text-slate-500"
                 >
-                  {properties.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.propertyCode ? `${p.propertyCode} — ${p.name}` : p.name}
+                  {!selectedUnit ? (
+                    <option value="">-- Pilih unit terlebih dahulu --</option>
+                  ) : validReportersForUnit.length === 0 ? (
+                    <option value="">
+                      Tidak ada penghuni aktif terdaftar di unit ini
+                    </option>
+                  ) : (
+                    <>
+                      <option value="">-- Pilih Penghuni Terdaftar --</option>
+                      {validReportersForUnit.map((res) => (
+                        <option key={res.name} value={res.name}>
+                          {res.name}
+                          {res.isPrimary ? " (Penghuni Utama)" : " (Anggota)"}
+                          {res.contractNumber ? ` — ${res.contractNumber}` : ""}
+                        </option>
+                      ))}
+                    </>
+                  )}
+                </select>
+
+                {selectedUnit && validReportersForUnit.length === 0 && (
+                  <p className="flex items-center gap-1.5 pt-0.5 text-xs font-medium text-[#DC2626]">
+                    <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                    Unit {selectedUnit.unitCode} belum memiliki kontrak/penghuni
+                    aktif.
+                  </p>
+                )}
+              </div>
+            </div>
+
+            {/* Kategori dari Master Data + Prioritas */}
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <Label htmlFor="complaintCategorySelect">
+                  Kategori Keluhan
+                </Label>
+                <select
+                  id="complaintCategorySelect"
+                  value={selectedCategoryId}
+                  onChange={(e) => {
+                    setSelectedCategoryId(e.target.value);
+                    setCreateModalError(null);
+                  }}
+                  disabled={isCategoriesLoading}
+                  required
+                  className="flex h-9 w-full rounded-lg border border-input bg-background px-2.5 text-sm"
+                >
+                  <option value="">
+                    {isCategoriesLoading
+                      ? "Memuat kategori..."
+                      : "-- Pilih Kategori --"}
+                  </option>
+                  {activeMasterCategories.map((cat) => (
+                    <option key={cat.id} value={cat.id}>
+                      {getMasterCategoryLabel(cat)}
                     </option>
                   ))}
                 </select>
               </div>
-            )}
 
-            <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
-                <Label>Kategori Keluhan</Label>
-                <Input
-                  value={categoryName}
-                  onChange={(e) => setCategoryName(e.target.value)}
-                  required
-                />
-              </div>
-              <div className="space-y-1">
-                <Label>Prioritas / Keparahan</Label>
+                <Label htmlFor="complaintSeveritySelect">
+                  Prioritas / Keparahan
+                </Label>
                 <select
+                  id="complaintSeveritySelect"
                   value={severity}
                   onChange={(e) =>
                     setSeverity(e.target.value as ComplaintSeverity)
                   }
-                  className="flex h-8 w-full rounded-lg border border-input bg-background px-2.5 text-sm"
+                  className="flex h-9 w-full rounded-lg border border-input bg-background px-2.5 text-sm"
                 >
                   <option value="LOW">LOW</option>
                   <option value="MEDIUM">MEDIUM</option>
@@ -689,33 +1321,57 @@ export default function ComplaintsPage() {
                 </select>
               </div>
             </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <Label>Nama Pelapor</Label>
-                <Input
-                  value={reporterName}
-                  onChange={(e) => setReporterName(e.target.value)}
-                  required
-                />
-              </div>
-              <div className="space-y-1">
-                <Label>Kode Unit</Label>
-                <Input
-                  value={unitCode}
-                  onChange={(e) => setUnitCode(e.target.value)}
-                  placeholder="A-102"
-                  required
-                />
-              </div>
-            </div>
+
+            {/* Tombol 1-Klik bagi Admin jika kategori standar belum lengkap di Master Data */}
+            {isAdmin &&
+              !isCategoriesLoading &&
+              missingStandardCategories.length > 0 && (
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-[#E2E8F0] bg-[#F8FAFC] px-3 py-2 text-xs text-[#475569]">
+                  <span>
+                    {missingStandardCategories.length} kategori standar belum
+                    ada di Master Data.
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void handleSeedStandardCategories()}
+                    disabled={seedingCategories}
+                    className="shrink-0 font-semibold text-[#166534] underline hover:text-[#14532D] disabled:opacity-50"
+                  >
+                    {seedingCategories
+                      ? "Menambahkan..."
+                      : "+ Lengkapi Kategori"}
+                  </button>
+                </div>
+              )}
+
             <div className="space-y-1">
               <Label>Deskripsi Keluhan</Label>
               <Textarea
                 rows={3}
+                placeholder="Jelaskan keluhan secara singkat (misal: ada tikus di kamar mandi, AC bocor, Wi-Fi mati)..."
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
                 required
               />
+              {suggestedCategory &&
+                suggestedCategory.id !== selectedCategoryId && (
+                  <div className="flex items-center justify-between gap-2 rounded-lg border border-[#BBF7D0] bg-[#F0FDF4] px-2.5 py-1.5 text-xs text-[#166534]">
+                    <span className="inline-flex items-center gap-1.5">
+                      <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                      Saran kategori:{" "}
+                      <strong>
+                        {getMasterCategoryLabel(suggestedCategory)}
+                      </strong>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedCategoryId(suggestedCategory.id)}
+                      className="shrink-0 font-semibold underline hover:text-[#14532D]"
+                    >
+                      Pakai
+                    </button>
+                  </div>
+                )}
             </div>
 
             <div className="space-y-1.5">
@@ -758,7 +1414,16 @@ export default function ComplaintsPage() {
               >
                 Batal
               </Button>
-              <Button type="submit" disabled={isSaving}>
+              <Button
+                type="submit"
+                disabled={
+                  isSaving ||
+                  !selectedUnit ||
+                  !selectedReporterObj ||
+                  !selectedMasterCategory
+                }
+                className="bg-[#166534] text-white hover:bg-[#15803D]"
+              >
                 {isSaving
                   ? "Menyimpan..."
                   : isAdmin
@@ -823,6 +1488,62 @@ export default function ComplaintsPage() {
           </form>
         </DialogContent>
       </Dialog>
+
+      {/* Konfirmasi Hapus Keluhan */}
+      <AlertDialog
+        open={Boolean(deletingComplaint)}
+        onOpenChange={(open) => {
+          if (!open && !deleteComplaintMutation.isPending) {
+            setDeletingComplaint(null);
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Hapus Permanen Keluhan {deletingComplaint?.ticketNumber}?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              Tindakan ini tidak dapat dibatalkan. Riwayat keluhan{" "}
+              <strong>{deletingComplaint?.ticketNumber}</strong> akan dihapus
+              permanen dari database.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleteComplaintMutation.isPending}>
+              Batal
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={deleteComplaintMutation.isPending}
+              onClick={async () => {
+                if (!deletingComplaint || deleteComplaintMutation.isPending)
+                  return;
+                const target = deletingComplaint;
+                try {
+                  setErrorBanner(null);
+                  await deleteComplaintMutation.mutateAsync(target.id);
+                  setRequestNotice(
+                    `Keluhan ${target.ticketNumber} berhasil dihapus secara permanen.`
+                  );
+                  setDeletingComplaint(null);
+                } catch (err) {
+                  setErrorBanner(
+                    err instanceof Error
+                      ? err.message
+                      : "Gagal menghapus keluhan."
+                  );
+                  setDeletingComplaint(null);
+                }
+              }}
+            >
+              {deleteComplaintMutation.isPending
+                ? "Menghapus..."
+                : "Ya, Hapus Permanen"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       {/* Modal Pratinjau Foto Penuh */}
       <Dialog

@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"pms-daun-air-backend/internal/middleware"
 	"pms-daun-air-backend/internal/models"
 
 	"github.com/gofiber/fiber/v3"
@@ -43,6 +44,11 @@ type ExpenseRequest struct {
 	Description       string      `json:"description"`
 	Notes             string      `json:"notes"`
 	Status            string      `json:"status"`
+}
+
+type VoidExpenseRequest struct {
+	Reason     string `json:"reason"`
+	VoidReason string `json:"voidReason"`
 }
 
 func (h *ExpenseHandler) List(c fiber.Ctx) error {
@@ -233,6 +239,21 @@ func (h *ExpenseHandler) Update(c fiber.Ctx) error {
 		return models.SendError(c, fiber.StatusBadRequest, "INVALID_ID", "ID pengeluaran tidak valid")
 	}
 
+	if middleware.IsStaff(c) {
+		return models.SendError(c, fiber.StatusForbidden, "FORBIDDEN", "Hanya Administrator yang dapat mengubah data pengeluaran")
+	}
+
+	var currentStatus string
+	if err := h.DB.Get(&currentStatus, `
+		SELECT Status FROM dbo.Expense
+		WHERE ExpenseId = @p1 AND TenantId = @p2 AND IsDeleted = 0
+	`, id, tenantID); err != nil {
+		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Pengeluaran tidak ditemukan")
+	}
+	if strings.EqualFold(currentStatus, "VOID") || strings.EqualFold(currentStatus, "CANCELLED") {
+		return models.SendError(c, fiber.StatusConflict, "EXPENSE_VOIDED", "Pengeluaran yang sudah dibatalkan (VOID) tidak dapat diubah lagi")
+	}
+
 	var req ExpenseRequest
 	if err := c.Bind().Body(&req); err != nil {
 		return models.SendError(c, fiber.StatusBadRequest, "INVALID_PAYLOAD", "Format JSON tidak valid")
@@ -274,6 +295,89 @@ func (h *ExpenseHandler) Update(c fiber.Ctx) error {
 	return models.SendSuccess(c, fiber.StatusOK, "Pengeluaran berhasil diperbarui", fiber.Map{"id": id}, nil)
 }
 
+func (h *ExpenseHandler) Void(c fiber.Ctx) error {
+	tenantID, _ := c.Locals("tenantId").(int64)
+	userID, _ := c.Locals("userId").(int64)
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil {
+		return models.SendError(c, fiber.StatusBadRequest, "INVALID_ID", "ID pengeluaran tidak valid")
+	}
+
+	if middleware.IsStaff(c) {
+		return models.SendError(c, fiber.StatusForbidden, "FORBIDDEN", "Hanya Administrator yang dapat membatalkan (Void) pengeluaran")
+	}
+
+	var req VoidExpenseRequest
+	if err := c.Bind().Body(&req); err != nil {
+		return models.SendError(c, fiber.StatusBadRequest, "INVALID_PAYLOAD", "Format JSON tidak valid")
+	}
+
+	reason := strings.TrimSpace(req.Reason)
+	if reason == "" {
+		reason = strings.TrimSpace(req.VoidReason)
+	}
+	if len([]rune(reason)) < 3 {
+		return models.SendError(c, fiber.StatusUnprocessableEntity, "VALIDATION_ERROR", "Alasan pembatalan (Void) wajib diisi minimal 3 karakter")
+	}
+
+	var meta struct {
+		PropertyID  int64   `db:"PropertyId"`
+		Amount      float64 `db:"Amount"`
+		Description string  `db:"Description"`
+		Status      string  `db:"Status"`
+	}
+	if err := h.DB.Get(&meta, `
+		SELECT PropertyId, Amount, COALESCE(Description, '') AS Description, Status
+		FROM dbo.Expense
+		WHERE ExpenseId = @p1 AND TenantId = @p2 AND IsDeleted = 0
+	`, id, tenantID); err != nil {
+		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Pengeluaran tidak ditemukan")
+	}
+
+	upperStatus := strings.ToUpper(strings.TrimSpace(meta.Status))
+	if upperStatus == "VOID" || upperStatus == "CANCELLED" {
+		return models.SendError(c, fiber.StatusConflict, "ALREADY_VOID", "Pengeluaran ini sudah berstatus dibatalkan (VOID)")
+	}
+
+	updatedDesc := strings.TrimSpace(meta.Description)
+	if updatedDesc != "" {
+		updatedDesc = fmt.Sprintf("%s [VOID: %s]", updatedDesc, reason)
+	} else {
+		updatedDesc = fmt.Sprintf("[VOID: %s]", reason)
+	}
+
+	if _, err := h.DB.Exec(`
+		UPDATE dbo.Expense
+		SET Status = 'VOID',
+		    Description = @p1,
+		    ModifiedDate = SYSDATETIME(),
+		    ModifiedBy = @p2
+		WHERE ExpenseId = @p3 AND TenantId = @p4 AND IsDeleted = 0
+	`, updatedDesc, userID, id, tenantID); err != nil {
+		log.Println("SQL ERROR Expense.Void:", err)
+		return models.SendError(c, fiber.StatusConflict, "CONFLICT", "Gagal membatalkan pengeluaran (pastikan constraint Status mendukung 'VOID')")
+	}
+
+	LogAudit(h.DB, tenantID, &userID, "Expense", &id, "VOID", fiber.Map{
+		"propertyId":  meta.PropertyID,
+		"amount":      meta.Amount,
+		"description": meta.Description,
+		"status":      meta.Status,
+	}, fiber.Map{
+		"propertyId":  meta.PropertyID,
+		"amount":      meta.Amount,
+		"description": updatedDesc,
+		"status":      "VOID",
+		"voidReason":  reason,
+	}, c.IP())
+
+	return models.SendSuccess(c, fiber.StatusOK, "Pengeluaran berhasil dibatalkan (VOID)", fiber.Map{
+		"id":          strconv.FormatInt(id, 10),
+		"status":      "VOID",
+		"description": updatedDesc,
+	}, nil)
+}
+
 func (h *ExpenseHandler) Delete(c fiber.Ctx) error {
 	tenantID, _ := c.Locals("tenantId").(int64)
 	userID, _ := c.Locals("userId").(int64)
@@ -282,19 +386,45 @@ func (h *ExpenseHandler) Delete(c fiber.Ctx) error {
 		return models.SendError(c, fiber.StatusBadRequest, "INVALID_ID", "ID pengeluaran tidak valid")
 	}
 
-	res, err := h.DB.Exec(`
-		UPDATE dbo.Expense
-		SET IsDeleted = 1, ModifiedDate = SYSDATETIME(), ModifiedBy = @p1
-		WHERE ExpenseId = @p2 AND TenantId = @p3 AND IsDeleted = 0
-	`, userID, id, tenantID)
-	if err != nil {
-		log.Println("SQL ERROR Expense.Delete:", err)
-		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal menghapus pengeluaran")
+	if middleware.IsStaff(c) {
+		return models.SendError(c, fiber.StatusForbidden, "FORBIDDEN", "Hanya Administrator yang dapat menghapus pengeluaran")
 	}
-	rows, _ := res.RowsAffected()
-	if rows == 0 {
+
+	var meta struct {
+		PropertyID  int64   `db:"PropertyId"`
+		Amount      float64 `db:"Amount"`
+		Description string  `db:"Description"`
+		Status      string  `db:"Status"`
+		IsDeleted   bool    `db:"IsDeleted"`
+	}
+	if err := h.DB.Get(&meta, `
+		SELECT PropertyId, Amount, COALESCE(Description, '') AS Description, Status, IsDeleted
+		FROM dbo.Expense
+		WHERE ExpenseId = @p1 AND TenantId = @p2
+	`, id, tenantID); err != nil {
 		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Pengeluaran tidak ditemukan")
 	}
 
-	return models.SendSuccess(c, fiber.StatusOK, "Pengeluaran berhasil dihapus", nil, nil)
+	res, err := h.DB.Exec(`
+		DELETE FROM dbo.Expense
+		WHERE ExpenseId = @p1 AND TenantId = @p2
+	`, id, tenantID)
+	if err != nil {
+		log.Println("SQL ERROR Expense.Delete:", err)
+		return models.SendError(c, fiber.StatusConflict, "FK_CONSTRAINT", "Pengeluaran tidak dapat dihapus karena masih terhubung dengan data lain di database.")
+	}
+
+	if rows, _ := res.RowsAffected(); rows == 0 {
+		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Pengeluaran tidak ditemukan")
+	}
+
+	LogAudit(h.DB, tenantID, &userID, "Expense", &id, "HARD_DELETE", fiber.Map{
+		"propertyId":  meta.PropertyID,
+		"amount":      meta.Amount,
+		"description": meta.Description,
+		"status":      meta.Status,
+		"wasDeleted":  meta.IsDeleted,
+	}, nil, c.IP())
+
+	return models.SendSuccess(c, fiber.StatusOK, "Pengeluaran berhasil dihapus permanen", nil, nil)
 }

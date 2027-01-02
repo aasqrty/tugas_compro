@@ -30,6 +30,7 @@ import {
   deleteStaffAccount,
   fetchPropertyOptions,
   fetchStaffAccounts,
+  toggleStaffStatus,
   updateStaffAccount,
   type StaffAccount,
   type StaffPayload,
@@ -39,6 +40,7 @@ export default function StaffPage() {
   const queryClient = useQueryClient();
   const [dialogOpen, setDialogOpen] = useState(false);
   const [editingStaff, setEditingStaff] = useState<StaffAccount | null>(null);
+  const [togglingStaff, setTogglingStaff] = useState<StaffAccount | null>(null);
   const [deletingStaff, setDeletingStaff] = useState<StaffAccount | null>(null);
 
   const [username, setUsername] = useState("");
@@ -76,6 +78,17 @@ export default function StaffPage() {
       id: string;
       payload: Partial<StaffPayload>;
     }) => updateStaffAccount(id, payload),
+    onSuccess: invalidate,
+  });
+
+  const toggleStatusMutation = useMutation({
+    mutationFn: ({
+      id,
+      nextStatus,
+    }: {
+      id: string;
+      nextStatus: "ACTIVE" | "INACTIVE";
+    }) => toggleStaffStatus(id, nextStatus),
     onSuccess: invalidate,
   });
 
@@ -165,6 +178,25 @@ export default function StaffPage() {
     }
   };
 
+  const handleConfirmToggleStatus = async () => {
+    if (!togglingStaff || toggleStatusMutation.isPending) return;
+    const nextStatus =
+      togglingStaff.status === "ACTIVE" ? "INACTIVE" : "ACTIVE";
+    try {
+      setErrorBanner(null);
+      await toggleStatusMutation.mutateAsync({
+        id: togglingStaff.id,
+        nextStatus,
+      });
+      setTogglingStaff(null);
+    } catch (err) {
+      setErrorBanner(
+        err instanceof Error ? err.message : "Gagal mengubah status akun staff."
+      );
+      setTogglingStaff(null);
+    }
+  };
+
   const handleConfirmDelete = async () => {
     if (!deletingStaff || deleteMutation.isPending) return;
     try {
@@ -173,7 +205,9 @@ export default function StaffPage() {
       setDeletingStaff(null);
     } catch (err) {
       setErrorBanner(
-        err instanceof Error ? err.message : "Gagal menonaktifkan akun staff."
+        err instanceof Error
+          ? err.message
+          : "Gagal menghapus permanen akun staff."
       );
       setDeletingStaff(null);
     }
@@ -226,27 +260,44 @@ export default function StaffPage() {
     {
       key: "actions",
       header: "Aksi",
-      render: (row) => (
-        <div className="inline-flex items-center gap-2 text-sm whitespace-nowrap">
-          <button
-            type="button"
-            onClick={() => handleOpenEdit(row)}
-            className="font-medium text-[#166534] hover:underline"
-          >
-            Edit
-          </button>
-          <span className="text-[#CBD5E1]">·</span>
-          <button
-            type="button"
-            onClick={() => setDeletingStaff(row)}
-            className="font-medium text-[#DC2626] hover:underline"
-          >
-            Hapus
-          </button>
-        </div>
-      ),
+      render: (row) => {
+        const isActive = row.status === "ACTIVE";
+        return (
+          <div className="inline-flex items-center gap-2 text-sm whitespace-nowrap">
+            <button
+              type="button"
+              onClick={() => handleOpenEdit(row)}
+              className="font-medium text-[#166534] hover:underline"
+            >
+              Edit
+            </button>
+            <span className="text-[#CBD5E1]">·</span>
+            <button
+              type="button"
+              onClick={() => setTogglingStaff(row)}
+              className={
+                isActive
+                  ? "font-medium text-amber-600 hover:underline"
+                  : "font-medium text-blue-600 hover:underline"
+              }
+            >
+              {isActive ? "Nonaktifkan" : "Aktifkan"}
+            </button>
+            <span className="text-[#CBD5E1]">·</span>
+            <button
+              type="button"
+              onClick={() => setDeletingStaff(row)}
+              className="font-medium text-[#DC2626] hover:underline"
+            >
+              Hapus Permanen
+            </button>
+          </div>
+        );
+      },
     },
   ];
+
+  const isDeactivating = togglingStaff?.status === "ACTIVE";
 
   return (
     <div className="space-y-6">
@@ -402,6 +453,52 @@ export default function StaffPage() {
         </DialogContent>
       </Dialog>
 
+      {/* Konfirmasi Nonaktifkan / Aktifkan */}
+      <AlertDialog
+        open={Boolean(togglingStaff)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !toggleStatusMutation.isPending) {
+            setTogglingStaff(null);
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {isDeactivating
+                ? `Nonaktifkan akun ${togglingStaff?.username}?`
+                : `Aktifkan kembali akun ${togglingStaff?.username}?`}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {isDeactivating
+                ? "Akun staff akan berstatus Nonaktif dan tidak dapat login ke sistem, namun data serta riwayatnya tetap tersimpan."
+                : "Akun staff akan kembali berstatus Aktif dan dapat login kembali ke sistem."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={toggleStatusMutation.isPending}>
+              Batal
+            </AlertDialogCancel>
+            <AlertDialogAction
+              onClick={handleConfirmToggleStatus}
+              disabled={toggleStatusMutation.isPending}
+              className={
+                isDeactivating
+                  ? "bg-amber-600 text-white hover:bg-amber-700"
+                  : "bg-[#166534] text-white hover:bg-[#15803D]"
+              }
+            >
+              {toggleStatusMutation.isPending
+                ? "Memproses..."
+                : isDeactivating
+                  ? "Ya, Nonaktifkan"
+                  : "Ya, Aktifkan"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      {/* Konfirmasi Hapus Permanen */}
       <AlertDialog
         open={Boolean(deletingStaff)}
         onOpenChange={(nextOpen) => {
@@ -413,10 +510,12 @@ export default function StaffPage() {
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              Nonaktifkan akun {deletingStaff?.username}?
+              Hapus permanen akun {deletingStaff?.username}?
             </AlertDialogTitle>
             <AlertDialogDescription>
-              Staff yang dinonaktifkan tidak akan bisa login kembali ke sistem.
+              Tindakan ini tidak dapat dibatalkan. Data akun staff akan dihapus
+              secara permanen dari database. Jika hanya ingin memblokir akses
+              login, gunakan opsi Nonaktifkan.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
@@ -428,7 +527,7 @@ export default function StaffPage() {
               onClick={handleConfirmDelete}
               disabled={deleteMutation.isPending}
             >
-              {deleteMutation.isPending ? "Memproses..." : "Ya, Nonaktifkan"}
+              {deleteMutation.isPending ? "Menghapus..." : "Ya, Hapus Permanen"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

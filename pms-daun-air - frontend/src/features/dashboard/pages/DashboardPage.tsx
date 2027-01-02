@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import {
   Building2,
   DoorOpen,
+  Eye,
   ReceiptText,
   RefreshCw,
   Users,
@@ -27,6 +28,29 @@ import { useDashboardSummary } from "../hooks/useDashboardSummary";
 
 const EMPTY_PROPERTIES: PropertyItem[] = [];
 
+function calcPercent(part: number, total: number) {
+  return total > 0 ? Math.round((part / total) * 100) : 0;
+}
+
+function MiniSparkline() {
+  return (
+    <svg
+      viewBox="0 0 80 28"
+      className="h-7 w-20 shrink-0 overflow-visible"
+      fill="none"
+      aria-hidden="true"
+    >
+      <path
+        d="M2 24 L18 14 L34 18 L52 10 L78 4"
+        stroke="#16A34A"
+        strokeWidth="2.2"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+    </svg>
+  );
+}
+
 function RoomOccupancyDonut({
   available,
   occupied,
@@ -39,7 +63,7 @@ function RoomOccupancyDonut({
   occupancyRate: number;
 }) {
   const total = available + occupied + maintenance;
-  const radius = 48;
+  const radius = 46;
   const circumference = 2 * Math.PI * radius;
 
   const segments = [
@@ -51,8 +75,8 @@ function RoomOccupancyDonut({
   let cumulativeOffset = 0;
 
   return (
-    <div className="flex flex-col items-center gap-8 sm:flex-row sm:items-center sm:gap-12">
-      <div className="relative flex h-32 w-32 shrink-0 items-center justify-center sm:ml-4">
+    <div className="flex flex-col items-center gap-6 sm:flex-row sm:items-center sm:gap-8">
+      <div className="relative flex h-32 w-32 shrink-0 items-center justify-center">
         <svg viewBox="0 0 120 120" className="h-full w-full -rotate-90">
           <circle
             cx="60"
@@ -60,7 +84,7 @@ function RoomOccupancyDonut({
             r={radius}
             fill="none"
             stroke="#E2E8F0"
-            strokeWidth="16"
+            strokeWidth="15"
           />
           {total > 0 &&
             segments.map((seg) => {
@@ -76,7 +100,7 @@ function RoomOccupancyDonut({
                   r={radius}
                   fill="none"
                   stroke={seg.color}
-                  strokeWidth="16"
+                  strokeWidth="15"
                   strokeDasharray={`${length} ${circumference}`}
                   strokeDashoffset={-offset}
                   strokeLinecap="butt"
@@ -86,7 +110,7 @@ function RoomOccupancyDonut({
         </svg>
 
         <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-          <span className="text-[26px] leading-none font-bold tracking-tight text-[#0F172A]">
+          <span className="text-[22px] leading-none font-bold tracking-tight text-[#0F172A] tabular-nums">
             {occupancyRate}%
           </span>
           <span className="mt-1 text-[11px] font-normal text-[#64748B]">
@@ -95,7 +119,7 @@ function RoomOccupancyDonut({
         </div>
       </div>
 
-      <div className="w-full flex-1 space-y-3.5">
+      <div className="w-full flex-1 space-y-2.5">
         {segments.map((seg) => (
           <div
             key={seg.label}
@@ -106,13 +130,23 @@ function RoomOccupancyDonut({
                 className="h-2.5 w-2.5 shrink-0 rounded-full"
                 style={{ backgroundColor: seg.color }}
               />
-              <span className="font-normal text-[#0F172A]">{seg.label}</span>
+              <span className="font-normal text-[#475569]">{seg.label}</span>
             </div>
-            <span className="font-bold text-[#0F172A] tabular-nums">
+            <span className="font-semibold text-[#0F172A] tabular-nums">
               {seg.value}
             </span>
           </div>
         ))}
+
+        <div className="border-t border-[#E2E8F0] pt-2.5">
+          <p className="text-xs font-semibold text-[#334155]">
+            Occupancy Status
+          </p>
+          <p className="mt-0.5 text-xs text-[#64748B]">
+            {available} Available · {occupied} Occupied · {maintenance}{" "}
+            Maintenance
+          </p>
+        </div>
       </div>
     </div>
   );
@@ -120,7 +154,7 @@ function RoomOccupancyDonut({
 
 function TableSkeletonRows({ rows = 4 }: { rows?: number }) {
   return (
-    <div className="divide-y divide-[#E2E8F0]">
+    <div className="divide-y divide-[#E2E8F0] px-6">
       {Array.from({ length: rows }).map((_, index) => (
         <div
           key={index}
@@ -148,8 +182,12 @@ export default function DashboardPage() {
     ? String(user.assignedPropertyId)
     : activePropertyId;
 
-  const { data: rawProperties = EMPTY_PROPERTIES, isLoading: isPropertiesLoading } =
-    usePropertiesList();
+  const {
+    data: rawProperties = EMPTY_PROPERTIES,
+    isLoading: isPropertiesLoading,
+    isFetching: isPropertiesFetching,
+    refetch: refetchProperties,
+  } = usePropertiesList();
 
   const properties = useMemo(() => {
     if (!isStaff) return rawProperties;
@@ -195,6 +233,23 @@ export default function DashboardPage() {
     isPropertiesLoading || maintenanceQueries.some((q) => q.isLoading);
   const isMaintenanceFetching = maintenanceQueries.some((q) => q.isFetching);
 
+  // Hitung okupansi per properti secara dinamis untuk panel "Activity & Property Quick View"
+  const propertyQuickView = useMemo(() => {
+    return properties.slice(0, 5).map((prop, idx) => {
+      const units = unitQueries[idx]?.data ?? [];
+      const total = units.length;
+      const occupied = units.filter(
+        (u) => String(u.status).toUpperCase() === "OCCUPIED"
+      ).length;
+      return {
+        id: prop.id,
+        name: prop.name,
+        code: prop.propertyCode,
+        occupancyRate: calcPercent(occupied, total),
+      };
+    });
+  }, [properties, unitQueries]);
+
   const roomOverviewItems = useMemo(() => {
     const combined: Array<{ unit: UnitItem; propertyCode: string }> = [];
     unitQueries.forEach((q, idx) => {
@@ -218,10 +273,15 @@ export default function DashboardPage() {
     return combined.slice(0, 5);
   }, [maintenanceQueries]);
 
-  const isAnyFetching = isFetching || isUnitsFetching || isMaintenanceFetching;
+  const isAnyFetching =
+    isFetching ||
+    isPropertiesFetching ||
+    isUnitsFetching ||
+    isMaintenanceFetching;
 
   const handleRefresh = () => {
     void refetch();
+    void refetchProperties();
     unitQueries.forEach((q) => void q.refetch());
     maintenanceQueries.forEach((q) => void q.refetch());
   };
@@ -252,15 +312,21 @@ export default function DashboardPage() {
     kpi?.totalUnits ?? availableUnits + occupiedUnits + maintenanceUnits;
   const recentInvoices = data?.recentInvoices ?? [];
 
+  const availablePct = calcPercent(availableUnits, totalRooms);
+  const occupiedPct =
+    kpi?.occupancyRate ?? calcPercent(occupiedUnits, totalRooms);
+  const activeTicketsTotal =
+    (kpi?.openComplaintsCount ?? 0) + (kpi?.pendingMaintenanceCount ?? 0);
+
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Page Title & Refresh */}
-      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-start">
+      <div className="flex flex-col justify-between gap-3 sm:flex-row sm:items-center">
         <div>
-          <h2 className="text-[32px] leading-tight font-bold tracking-tight text-[#0F172A]">
+          <h2 className="text-[26px] leading-tight font-bold tracking-tight text-[#0F172A]">
             Dashboard Overview
           </h2>
-          <p className="mt-1 text-base font-normal text-[#64748B]">
+          <p className="mt-0.5 text-sm font-normal text-[#64748B]">
             Monitor your daily property operations.
           </p>
         </div>
@@ -270,118 +336,137 @@ export default function DashboardPage() {
           size="sm"
           onClick={handleRefresh}
           disabled={isAnyFetching}
-          className="h-9 self-start border-[#E2E8F0] bg-[#FFFFFF] text-[#0F172A] hover:bg-[#F8FAFC]"
+          className="h-9 self-start border-[#E2E8F0] bg-[#FFFFFF] text-[#0F172A] shadow-2xs hover:bg-[#F8FAFC] sm:self-auto"
         >
           <RefreshCw
-            className={`mr-2 h-3.5 w-3.5 text-[#64748B] ${
-              isAnyFetching ? "animate-spin" : ""
-            }`}
+            className={`mr-2 h-3.5 w-3.5 text-[#64748B] ${isAnyFetching ? "animate-spin" : ""
+              }`}
           />
           Muat Ulang
         </Button>
       </div>
 
-      {/* 6 KPI Cards */}
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:gap-6">
-        <div className="rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-5 py-4">
+      {/* 6 KPI Cards — Grid 3 Kolom x 2 Baris */}
+      <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+        {/* 1. Total Rooms */}
+        <div className="rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] p-5 shadow-2xs">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-normal text-[#64748B]">
+            <span className="text-sm font-medium text-[#475569]">
               Total Rooms
             </span>
             <Building2 className="h-4 w-4 text-[#166534]" />
           </div>
-          <div className="mt-1.5">
-            {isLoading ? (
-              <Skeleton className="my-1 h-9 w-16" />
-            ) : (
-              <p className="text-[32px] leading-tight font-bold text-[#0F172A] tabular-nums">
-                {totalRooms}
+          <div className="mt-3 flex items-end justify-between gap-2">
+            <div>
+              {isLoading ? (
+                <Skeleton className="my-1 h-8 w-14" />
+              ) : (
+                <p className="text-[28px] leading-none font-bold text-[#0F172A] tabular-nums">
+                  {totalRooms}
+                </p>
+              )}
+              <p className="mt-1.5 text-xs text-[#64748B]">
+                {totalRooms} room units across all properties
               </p>
-            )}
-            <p className="mt-1 text-xs font-normal text-[#64748B]">
-              Room units
-            </p>
+            </div>
+            <MiniSparkline />
           </div>
         </div>
 
-        <div className="rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-5 py-4">
+        {/* 2. Available */}
+        <div className="rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] p-5 shadow-2xs">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-normal text-[#64748B]">
+            <span className="text-sm font-medium text-[#475569]">
               Available
             </span>
             <DoorOpen className="h-4 w-4 text-[#16A34A]" />
           </div>
-          <div className="mt-1.5">
+          <div className="mt-3 flex items-center gap-2.5">
             {isLoading ? (
-              <Skeleton className="my-1 h-9 w-16" />
+              <Skeleton className="my-1 h-8 w-14" />
             ) : (
-              <p className="text-[32px] leading-tight font-bold text-[#0F172A] tabular-nums">
-                {availableUnits}
-              </p>
+              <>
+                <p className="text-[28px] leading-none font-bold text-[#0F172A] tabular-nums">
+                  {availableUnits}
+                </p>
+                <span className="rounded-full bg-[#DCFCE7] px-2.5 py-0.5 text-xs font-medium text-[#166534]">
+                  {availablePct}% available
+                </span>
+              </>
             )}
-            <p className="mt-1 text-xs font-normal text-[#64748B]">
-              Room units
-            </p>
           </div>
+          <p className="mt-1.5 text-xs text-[#64748B]">
+            Ready to occupy units
+          </p>
         </div>
 
-        <div className="rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-5 py-4">
+        {/* 3. Occupied */}
+        <div className="rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] p-5 shadow-2xs">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-normal text-[#64748B]">Occupied</span>
+            <span className="text-sm font-medium text-[#475569]">Occupied</span>
             <Users className="h-4 w-4 text-[#2563EB]" />
           </div>
-          <div className="mt-1.5">
+          <div className="mt-3 flex items-center gap-2.5">
             {isLoading ? (
-              <Skeleton className="my-1 h-9 w-16" />
+              <Skeleton className="my-1 h-8 w-14" />
             ) : (
-              <p className="text-[32px] leading-tight font-bold text-[#0F172A] tabular-nums">
-                {occupiedUnits}
-              </p>
+              <>
+                <p className="text-[28px] leading-none font-bold text-[#0F172A] tabular-nums">
+                  {occupiedUnits}
+                </p>
+                <span className="rounded-full bg-[#DBEAFE] px-2.5 py-0.5 text-xs font-medium text-[#1D4ED8]">
+                  {occupiedPct}% occupied
+                </span>
+              </>
             )}
-            <p className="mt-1 text-xs font-normal text-[#64748B]">
-              Room units
-            </p>
           </div>
+          <p className="mt-1.5 text-xs text-[#64748B]">
+            Active resident units
+          </p>
         </div>
 
-        <div className="rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-5 py-4">
+        {/* 4. Maintenance */}
+        <div className="rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] p-5 shadow-2xs">
           <div className="flex items-center justify-between">
-            <span className="text-sm font-normal text-[#64748B]">
+            <span className="text-sm font-medium text-[#475569]">
               Maintenance
             </span>
-            <Wrench className="h-4 w-4 text-[#D97706]" />
+            <Wrench className="h-4 w-4 text-[#64748B]" />
           </div>
-          <div className="mt-1.5">
+          <div className="mt-3">
             {isLoading ? (
-              <Skeleton className="my-1 h-9 w-16" />
+              <Skeleton className="my-1 h-8 w-14" />
             ) : (
-              <p className="text-[32px] leading-tight font-bold text-[#0F172A] tabular-nums">
+              <p className="text-[28px] leading-none font-bold text-[#0F172A] tabular-nums">
                 {maintenanceUnits}
               </p>
             )}
-            <p className="mt-1 text-xs font-normal text-[#64748B]">
-              Room units
+            <p className="mt-1.5 text-xs text-[#64748B]">
+              {maintenanceUnits === 0
+                ? "No active maintenance units"
+                : `${maintenanceUnits} units under maintenance`}
             </p>
           </div>
         </div>
 
+        {/* 5. Issued Invoices (Admin only) */}
         {hasFinancialAccess && (
-          <div className="rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-5 py-4">
+          <div className="rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] p-5 shadow-2xs">
             <div className="flex items-center justify-between">
-              <span className="text-sm font-normal text-[#64748B]">
+              <span className="text-sm font-medium text-[#475569]">
                 Issued Invoices
               </span>
-              <ReceiptText className="h-4 w-4 text-[#2563EB]" />
+              <ReceiptText className="h-4 w-4 text-[#64748B]" />
             </div>
-            <div className="mt-1.5">
+            <div className="mt-3">
               {isLoading ? (
-                <Skeleton className="my-1 h-9 w-36" />
+                <Skeleton className="my-1 h-8 w-36" />
               ) : (
-                <p className="text-[32px] leading-tight font-bold text-[#0F172A] tabular-nums">
+                <p className="text-[26px] leading-none font-bold text-[#0F172A] tabular-nums">
                   {formatRupiah(kpi?.issuedInvoicesAmount ?? 0)}
                 </p>
               )}
-              <p className="mt-1 text-xs font-normal text-[#64748B]">
+              <p className="mt-1.5 text-xs text-[#64748B]">
                 {kpi?.issuedInvoicesCount ?? 0} Issued ·{" "}
                 {kpi?.draftInvoicesCount ?? 0} Draft
               </p>
@@ -389,69 +474,137 @@ export default function DashboardPage() {
           </div>
         )}
 
+        {/* 6. Active Tickets */}
         <div
-          className={`rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-5 py-4 ${
-            !hasFinancialAccess ? "sm:col-span-2" : ""
-          }`}
+          className={`rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] p-5 shadow-2xs ${!hasFinancialAccess ? "md:col-span-2 lg:col-span-2" : ""
+            }`}
         >
           <div className="flex items-center justify-between">
-            <span className="text-sm font-normal text-[#64748B]">
+            <span className="text-sm font-medium text-[#475569]">
               Active Tickets
             </span>
             <Wrench className="h-4 w-4 text-[#D97706]" />
           </div>
-          <div className="mt-1.5">
+          <div className="mt-3 flex items-center gap-2">
             {isLoading ? (
-              <Skeleton className="my-1 h-9 w-16" />
+              <Skeleton className="my-1 h-8 w-14" />
             ) : (
-              <p className="text-[32px] leading-tight font-bold text-[#0F172A] tabular-nums">
-                {(kpi?.openComplaintsCount ?? 0) +
-                  (kpi?.pendingMaintenanceCount ?? 0)}
-              </p>
+              <>
+                <p
+                  className={`text-[28px] leading-none font-bold tabular-nums ${activeTicketsTotal > 0 ? "text-[#DC2626]" : "text-[#0F172A]"
+                    }`}
+                >
+                  {activeTicketsTotal}
+                </p>
+                {activeTicketsTotal > 0 && (
+                  <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-[#FEE2E2] px-1.5 text-xs font-semibold text-[#DC2626]">
+                    {activeTicketsTotal}
+                  </span>
+                )}
+              </>
             )}
-            <p className="mt-1 text-xs font-normal text-[#64748B]">
-              {kpi?.openComplaintsCount ?? 0} Complaints ·{" "}
-              {kpi?.pendingMaintenanceCount ?? 0} Maintenance
-            </p>
           </div>
+          <p className="mt-1.5 text-xs text-[#64748B]">
+            {kpi?.openComplaintsCount ?? 0} Complaints ·{" "}
+            {kpi?.pendingMaintenanceCount ?? 0} Maintenance
+          </p>
         </div>
       </div>
 
-      {/* Room Occupancy Donut Chart */}
-      <section className="rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-6 py-5">
-        <h3 className="mb-5 text-[18px] font-bold text-[#0F172A]">
-          Room Occupancy
-        </h3>
+      {/* Middle Row: Room Occupancy + Activity & Property Quick View */}
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {/* Kiri: Room Occupancy */}
+        <section className="rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] p-5 shadow-2xs">
+          <h3 className="mb-4 text-base font-bold text-[#0F172A]">
+            Room Occupancy
+          </h3>
 
-        {isLoading ? (
-          <div className="flex flex-col items-center gap-8 sm:flex-row sm:gap-12">
-            <Skeleton className="h-32 w-32 shrink-0 rounded-full sm:ml-4" />
-            <div className="w-full flex-1 space-y-3.5">
-              <Skeleton className="h-5 w-full" />
-              <Skeleton className="h-5 w-full" />
-              <Skeleton className="h-5 w-full" />
+          {isLoading ? (
+            <div className="flex flex-col items-center gap-6 sm:flex-row sm:gap-8">
+              <Skeleton className="h-32 w-32 shrink-0 rounded-full" />
+              <div className="w-full flex-1 space-y-3">
+                <Skeleton className="h-4 w-full" />
+                <Skeleton className="h-4 w-full" />
+                <Skeleton className="h-4 w-full" />
+              </div>
             </div>
+          ) : (
+            <RoomOccupancyDonut
+              available={availableUnits}
+              occupied={occupiedUnits}
+              maintenance={maintenanceUnits}
+              occupancyRate={occupiedPct}
+            />
+          )}
+        </section>
+
+        {/* Kanan: Activity & Property Quick View */}
+        <section className="rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] p-5 shadow-2xs">
+          <div className="mb-4 flex items-center justify-between">
+            <h3 className="text-base font-bold text-[#0F172A]">
+              Activity &amp; Property Quick View
+            </h3>
+            {!isStaff && (
+              <Link
+                to="/properties"
+                className="text-xs font-medium text-[#166534] hover:underline"
+              >
+                View all
+              </Link>
+            )}
           </div>
-        ) : (
-          <RoomOccupancyDonut
-            available={availableUnits}
-            occupied={occupiedUnits}
-            maintenance={maintenanceUnits}
-            occupancyRate={kpi?.occupancyRate ?? 0}
-          />
-        )}
-      </section>
+
+          {isUnitsLoading ? (
+            <div className="space-y-4">
+              {Array.from({ length: 4 }).map((_, i) => (
+                <div key={i} className="space-y-1.5">
+                  <Skeleton className="h-3.5 w-40" />
+                  <Skeleton className="h-2 w-full rounded-full" />
+                </div>
+              ))}
+            </div>
+          ) : propertyQuickView.length === 0 ? (
+            <p className="py-8 text-center text-sm text-[#64748B]">
+              Belum ada properti terdaftar.
+            </p>
+          ) : (
+            <div className="space-y-4">
+              {propertyQuickView.map((prop) => (
+                <div key={prop.id}>
+                  <div className="mb-1.5 flex items-center justify-between text-xs">
+                    <span className="truncate font-semibold text-[#0F172A]">
+                      {prop.name}{" "}
+                      <span className="font-normal text-[#64748B]">
+                        ({prop.code})
+                      </span>
+                    </span>
+                    <span className="ml-2 font-semibold text-[#334155] tabular-nums">
+                      {prop.occupancyRate}%
+                    </span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-[#F1F5F9]">
+                    <div
+                      className="h-full rounded-full bg-[#16A34A] transition-all duration-500"
+                      style={{
+                        width: `${Math.min(100, Math.max(0, prop.occupancyRate))}%`,
+                      }}
+                    />
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
 
       {/* Room Overview */}
-      <section className="rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-6 py-5">
-        <div className="mb-3 flex items-center justify-between">
-          <h3 className="text-[18px] font-bold text-[#0F172A]">
-            Room Overview
-          </h3>
+      <section className="overflow-hidden rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] shadow-2xs">
+        <div className="flex items-center justify-between px-6 py-4">
+          <h3 className="text-base font-bold text-[#0F172A]">Room Overview</h3>
           {!isStaff && (
             <Link
-              to="/properties"
-              className="text-sm font-normal text-[#166534] hover:underline"
+              to="/units"
+              className="text-sm font-medium text-[#166534] hover:underline"
             >
               View all
             </Link>
@@ -461,39 +614,73 @@ export default function DashboardPage() {
         {isUnitsLoading ? (
           <TableSkeletonRows rows={4} />
         ) : roomOverviewItems.length === 0 ? (
-          <p className="py-8 text-center text-sm text-[#64748B]">
+          <p className="px-6 py-8 text-center text-sm text-[#64748B]">
             Belum ada data kamar terdaftar.
           </p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full border-collapse text-left">
               <thead>
-                <tr className="border-b border-[#E2E8F0] text-xs font-normal text-[#64748B]">
-                  <th className="py-2.5 pr-4 font-normal">Room</th>
-                  <th className="px-4 py-2.5 font-normal">Type</th>
-                  <th className="py-2.5 pl-4 font-normal">Status</th>
+                <tr className="border-y border-[#E2E8F0] bg-[#F8FAFC] text-xs font-medium text-[#64748B]">
+                  <th className="px-6 py-3 font-medium">Room</th>
+                  <th className="px-4 py-3 font-medium">Type</th>
+                  <th className="px-4 py-3 font-medium">Status</th>
+                  <th className="px-4 py-3 font-medium">Price</th>
+                  {!isStaff && (
+                    <th className="px-6 py-3 text-right font-medium">Action</th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#E2E8F0] text-sm">
-                {roomOverviewItems.map(({ unit, propertyCode }) => (
-                  <tr
-                    key={unit.id}
-                    className="transition-colors hover:bg-[#F8FAFC]"
-                  >
-                    <td className="py-3 pr-4">
-                      <p className="font-bold text-[#0F172A]">
-                        {unit.unitCode}
-                      </p>
-                      <p className="text-xs text-[#64748B]">{propertyCode}</p>
-                    </td>
-                    <td className="px-4 py-3 text-[#0F172A]">
-                      {unit.unitTypeName}
-                    </td>
-                    <td className="py-3 pl-4">
-                      <StatusBadge status={unit.status} />
-                    </td>
-                  </tr>
-                ))}
+                {roomOverviewItems.map(({ unit, propertyCode }) => {
+                  const rawUnit = unit as unknown as Record<string, unknown>;
+                  const baseRent =
+                    typeof rawUnit.baseRent === "number"
+                      ? rawUnit.baseRent
+                      : null;
+                  const buildingName =
+                    typeof rawUnit.buildingName === "string"
+                      ? rawUnit.buildingName
+                      : null;
+                  const floor =
+                    typeof rawUnit.floor === "number" ? rawUnit.floor : null;
+
+                  return (
+                    <tr
+                      key={unit.id}
+                      className="transition-colors hover:bg-[#F8FAFC]"
+                    >
+                      <td className="px-6 py-3.5">
+                        <p className="font-semibold text-[#0F172A]">
+                          {unit.unitCode}
+                        </p>
+                        <p className="text-xs text-[#64748B]">{propertyCode}</p>
+                      </td>
+                      <td className="px-4 py-3.5 text-[#334155]">
+                        {unit.unitTypeName}
+                        {buildingName ? ` · ${buildingName}` : ""}
+                        {floor !== null ? ` · Floor ${floor}` : ""}
+                      </td>
+                      <td className="px-4 py-3.5">
+                        <StatusBadge status={unit.status} />
+                      </td>
+                      <td className="px-4 py-3.5 font-medium text-[#0F172A] tabular-nums">
+                        {baseRent !== null ? formatRupiah(baseRent) : "—"}
+                      </td>
+                      {!isStaff && (
+                        <td className="px-6 py-3.5 text-right">
+                          <Link
+                            to="/units"
+                            className="inline-flex items-center gap-1.5 rounded-md border border-[#E2E8F0] bg-white px-2.5 py-1 text-xs font-medium text-[#334155] transition hover:bg-[#F8FAFC]"
+                          >
+                            <Eye className="h-3.5 w-3.5 text-[#64748B]" />
+                            View
+                          </Link>
+                        </td>
+                      )}
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -501,16 +688,16 @@ export default function DashboardPage() {
       </section>
 
       {/* Recent Invoices & Active Maintenance */}
-      <div className="space-y-6">
+      <div className="space-y-5">
         {hasFinancialAccess && (
-          <section className="rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-6 py-5">
-            <div className="mb-3 flex items-center justify-between">
-              <h3 className="text-[18px] font-bold text-[#0F172A]">
+          <section className="overflow-hidden rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] shadow-2xs">
+            <div className="flex items-center justify-between px-6 py-4">
+              <h3 className="text-base font-bold text-[#0F172A]">
                 Recent Invoices
               </h3>
               <Link
                 to="/invoices"
-                className="text-sm font-normal text-[#166534] hover:underline"
+                className="text-sm font-medium text-[#166534] hover:underline"
               >
                 View all
               </Link>
@@ -519,21 +706,23 @@ export default function DashboardPage() {
             {isLoading ? (
               <TableSkeletonRows rows={3} />
             ) : recentInvoices.length === 0 ? (
-              <p className="py-8 text-center text-sm text-[#64748B]">
+              <p className="px-6 py-8 text-center text-sm text-[#64748B]">
                 Tidak ada tagihan terbaru.
               </p>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full border-collapse text-left">
                   <thead>
-                    <tr className="border-b border-[#E2E8F0] text-xs font-normal text-[#64748B]">
-                      <th className="py-2.5 pr-4 font-normal">Invoice</th>
-                      <th className="px-4 py-2.5 font-normal">
+                    <tr className="border-y border-[#E2E8F0] bg-[#F8FAFC] text-xs font-medium text-[#64748B]">
+                      <th className="px-6 py-3 font-medium">Invoice</th>
+                      <th className="px-4 py-3 font-medium">
                         Unit / Resident
                       </th>
-                      <th className="px-4 py-2.5 font-normal">Due Date</th>
-                      <th className="px-4 py-2.5 font-normal">Amount</th>
-                      <th className="py-2.5 pl-4 font-normal">Status</th>
+                      <th className="px-4 py-3 font-medium">Due Date</th>
+                      <th className="px-4 py-3 font-medium">Amount</th>
+                      <th className="px-6 py-3 text-right font-medium">
+                        Status
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#E2E8F0] text-sm">
@@ -542,10 +731,10 @@ export default function DashboardPage() {
                         key={inv.id}
                         className="transition-colors hover:bg-[#F8FAFC]"
                       >
-                        <td className="py-3 pr-4 font-bold text-[#0F172A]">
+                        <td className="px-6 py-3.5 font-semibold text-[#0F172A]">
                           {inv.invoiceNumber}
                         </td>
-                        <td className="px-4 py-3">
+                        <td className="px-4 py-3.5">
                           <p className="font-medium text-[#0F172A]">
                             Unit {inv.unitNumber}
                           </p>
@@ -553,13 +742,13 @@ export default function DashboardPage() {
                             {inv.customerName}
                           </p>
                         </td>
-                        <td className="px-4 py-3 text-[#64748B]">
+                        <td className="px-4 py-3.5 text-[#64748B]">
                           {formatDateID(inv.dueDate)}
                         </td>
-                        <td className="px-4 py-3 font-semibold text-[#0F172A] tabular-nums">
+                        <td className="px-4 py-3.5 font-semibold text-[#0F172A] tabular-nums">
                           {formatRupiah(inv.amount)}
                         </td>
-                        <td className="py-3 pl-4">
+                        <td className="px-6 py-3.5 text-right">
                           <StatusBadge status={inv.status} />
                         </td>
                       </tr>
@@ -571,14 +760,14 @@ export default function DashboardPage() {
           </section>
         )}
 
-        <section className="rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] px-6 py-5">
-          <div className="mb-3 flex items-center justify-between">
-            <h3 className="text-[18px] font-bold text-[#0F172A]">
+        <section className="overflow-hidden rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] shadow-2xs">
+          <div className="flex items-center justify-between px-6 py-4">
+            <h3 className="text-base font-bold text-[#0F172A]">
               Active Maintenance
             </h3>
             <Link
               to="/maintenance"
-              className="text-sm font-normal text-[#166534] hover:underline"
+              className="text-sm font-medium text-[#166534] hover:underline"
             >
               View all
             </Link>
@@ -587,19 +776,19 @@ export default function DashboardPage() {
           {isMaintenanceLoading ? (
             <TableSkeletonRows rows={3} />
           ) : activeMaintenanceItems.length === 0 ? (
-            <p className="py-8 text-center text-sm text-[#64748B]">
+            <p className="px-6 py-8 text-center text-sm text-[#64748B]">
               Tidak ada tiket pemeliharaan aktif.
             </p>
           ) : (
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left">
                 <thead>
-                  <tr className="border-b border-[#E2E8F0] text-xs font-normal text-[#64748B]">
-                    <th className="py-2.5 pr-4 font-normal">Ticket</th>
-                    <th className="px-4 py-2.5 font-normal">
+                  <tr className="border-y border-[#E2E8F0] bg-[#F8FAFC] text-xs font-medium text-[#64748B]">
+                    <th className="px-6 py-3 font-medium">Ticket</th>
+                    <th className="px-4 py-3 font-medium">
                       Facility &amp; Issue
                     </th>
-                    <th className="py-2.5 pl-4 font-normal">Status</th>
+                    <th className="px-6 py-3 text-right font-medium">Status</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E2E8F0] text-sm">
@@ -608,15 +797,15 @@ export default function DashboardPage() {
                       key={item.id}
                       className="transition-colors hover:bg-[#F8FAFC]"
                     >
-                      <td className="py-3 pr-4">
-                        <p className="font-bold text-[#0F172A]">
+                      <td className="px-6 py-3.5">
+                        <p className="font-semibold text-[#0F172A]">
                           {item.requestNumber}
                         </p>
                         <p className="text-xs text-[#64748B]">
                           {formatDateID(item.reportedDate)}
                         </p>
                       </td>
-                      <td className="px-4 py-3">
+                      <td className="px-4 py-3.5">
                         <p className="font-medium text-[#0F172A]">
                           {item.facilityName}
                           {item.unitCode ? ` · Unit ${item.unitCode}` : " · Umum"}
@@ -625,7 +814,7 @@ export default function DashboardPage() {
                           {item.title}
                         </p>
                       </td>
-                      <td className="py-3 pl-4">
+                      <td className="px-6 py-3.5 text-right">
                         <StatusBadge status={item.status} />
                       </td>
                     </tr>

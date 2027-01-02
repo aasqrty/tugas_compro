@@ -3,6 +3,7 @@ package handlers
 import (
 	"fmt"
 	"log"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -100,6 +101,51 @@ type StayCheckOutRequest struct {
 func isVillaPropertyType(typeCode, typeName, propName string) bool {
 	combined := strings.ToUpper(strings.TrimSpace(typeCode + " " + typeName + " " + propName))
 	return strings.Contains(combined, "VILLA") || strings.EqualFold(strings.TrimSpace(typeCode), "VL")
+}
+
+var (
+	rePhoneDigits   = regexp.MustCompile(`^[0-9]{10,15}$`)
+	reKTPDigits     = regexp.MustCompile(`^[0-9]{16}$`)
+	reOtherIdentity = regexp.MustCompile(`^[A-Za-z0-9-]{6,20}$`)
+	reEmailFormat   = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`)
+)
+
+func normalizePhoneDigits(raw string) string {
+	cleaned := strings.TrimSpace(raw)
+	cleaned = strings.ReplaceAll(cleaned, " ", "")
+	cleaned = strings.ReplaceAll(cleaned, "-", "")
+	cleaned = strings.TrimPrefix(cleaned, "+")
+	return cleaned
+}
+
+func validateInlineOccupant(idx int, fullName, phone, idType, idNumber string, email *string) string {
+	prefix := fmt.Sprintf("Penghuni ke-%d: ", idx+1)
+
+	if len([]rune(fullName)) < 2 {
+		return prefix + "Nama lengkap minimal 2 karakter"
+	}
+
+	digits := normalizePhoneDigits(phone)
+	if !rePhoneDigits.MatchString(digits) {
+		return prefix + "Nomor telepon harus berupa 10–15 digit angka yang valid (contoh: 081234567890)"
+	}
+
+	if idType == "KTP" {
+		if !reKTPDigits.MatchString(idNumber) {
+			return prefix + "Nomor KTP (NIK) harus tepat 16 digit angka"
+		}
+	} else if !reOtherIdentity.MatchString(idNumber) {
+		return prefix + "Nomor identitas harus terdiri dari 6–20 karakter huruf/angka"
+	}
+
+	if email != nil {
+		trimmedEmail := strings.TrimSpace(*email)
+		if trimmedEmail != "" && !reEmailFormat.MatchString(trimmedEmail) {
+			return prefix + "Format email tidak valid"
+		}
+	}
+
+	return ""
 }
 
 func (h *ContractHandler) hydrateContracts(tenantID int64, items []ContractRow) {
@@ -307,7 +353,6 @@ func (h *ContractHandler) Create(c fiber.Ctx) error {
 		return models.SendError(c, fiber.StatusUnprocessableEntity, "VALIDATION_ERROR", "Tanggal selesai tidak boleh mendahului tanggal mulai")
 	}
 
-	// Ambil info Unit + Tipe Properti untuk validasi periode & isolasi properti
 	var unitInfo struct {
 		PropertyID       int64   `db:"PropertyId"`
 		PropertyName     string  `db:"PropertyName"`
@@ -345,7 +390,6 @@ func (h *ContractHandler) Create(c fiber.Ctx) error {
 		}
 	}
 
-	// Validasi periode kontrak berdasarkan tipe properti
 	isVilla := isVillaPropertyType(unitInfo.PropertyTypeCode, unitInfo.PropertyTypeName, unitInfo.PropertyName)
 	freq := strings.TrimSpace(strings.ToUpper(req.PaymentFrequency))
 	if isVilla {
@@ -413,7 +457,6 @@ func (h *ContractHandler) Create(c fiber.Ctx) error {
 		)
 	}
 
-	// Resolusi daftar penghuni (mendukung array dinamis `occupants` maupun legacy primary/additional)
 	type resolvedOccupant struct {
 		CustomerID int64
 		FullName   string
@@ -449,9 +492,15 @@ func (h *ContractHandler) Create(c fiber.Ctx) error {
 				}
 				idNumber := strings.TrimSpace(occ.IdentityNumber)
 
-				if fullName == "" || phone == "" || idNumber == "" {
-					return models.SendError(c, fiber.StatusUnprocessableEntity, "VALIDATION_ERROR",
-						fmt.Sprintf("Penghuni ke-%d: Nama lengkap, nomor telepon, dan nomor identitas wajib diisi", idx+1))
+				if errMsg := validateInlineOccupant(idx, fullName, phone, idType, idNumber, occ.Email); errMsg != "" {
+					return models.SendError(c, fiber.StatusUnprocessableEntity, "VALIDATION_ERROR", errMsg)
+				}
+
+				var cleanEmail *string
+				if occ.Email != nil {
+					if trimmed := strings.TrimSpace(*occ.Email); trimmed != "" {
+						cleanEmail = &trimmed
+					}
 				}
 
 				custCode := nextUniqueCode(
@@ -467,7 +516,7 @@ func (h *ContractHandler) Create(c fiber.Ctx) error {
 					INSERT INTO dbo.Customer (TenantId, CustomerCode, FullName, IdentityType, IdentityNumber, Email, Phone, CustomerType, Status, IsDeleted, CreatedBy)
 					OUTPUT INSERTED.CustomerId
 					VALUES (@p1, @p2, @p3, @p4, @p5, @p6, @p7, 'INDIVIDUAL', 'ACTIVE', 0, @p8)
-				`, tenantID, custCode, fullName, idType, idNumber, occ.Email, phone, userID)
+				`, tenantID, custCode, fullName, idType, idNumber, cleanEmail, phone, userID)
 				if err != nil {
 					log.Println("SQL ERROR Contract.CreateInlineCustomer:", err)
 					return models.SendError(c, fiber.StatusConflict, "CONFLICT",
@@ -572,25 +621,8 @@ func (h *ContractHandler) Create(c fiber.Ctx) error {
 			log.Println("SQL ERROR Unit.SetOccupied:", err)
 			return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal memperbarui status unit")
 		}
-
-		var stayID int64
-		err = tx.Get(&stayID, `
-			INSERT INTO dbo.Stay (TenantId, ContractId, CustomerId, UnitId, CheckInDate, CreatedBy)
-			OUTPUT INSERTED.StayId
-			VALUES (@p1, @p2, @p3, @p4, @p5, @p6)
-		`, tenantID, contractID, primaryOcc.CustomerID, unitID, startDate, userID)
-		if err != nil {
-			log.Println("SQL ERROR Stay.Create:", err)
-			return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal mencatat status hunian (Stay)")
-		}
-		staySummary = &StaySummaryRow{
-			StayID:       StringID(stayID),
-			ContractID:   StringID(contractID),
-			CustomerID:   StringID(primaryOcc.CustomerID),
-			CustomerName: primaryOcc.FullName,
-			CheckInDate:  startDate,
-			StayStatus:   "ACTIVE",
-		}
+		// Stay tidak dibuat otomatis agar pencatatan masuk dilakukan
+		// melalui tombol Check-In pada halaman Check-in / Check-out.
 	}
 
 	if err := tx.Commit(); err != nil {
@@ -914,4 +946,78 @@ func (h *ContractHandler) Terminate(c fiber.Ctx) error {
 	}, c.IP())
 
 	return models.SendSuccess(c, fiber.StatusOK, "Kontrak berhasil diakhiri dan unit kembali tersedia", fiber.Map{"id": id, "status": "TERMINATED"}, nil)
+}
+
+func (h *ContractHandler) Delete(c fiber.Ctx) error {
+	tenantID, _ := c.Locals("tenantId").(int64)
+	userID, _ := c.Locals("userId").(int64)
+	id, err := strconv.ParseInt(c.Params("id"), 10, 64)
+	if err != nil {
+		return models.SendError(c, fiber.StatusBadRequest, "INVALID_ID", "ID kontrak tidak valid")
+	}
+
+	if middleware.IsStaff(c) {
+		return models.SendError(c, fiber.StatusForbidden, "FORBIDDEN", "Hanya Administrator yang dapat menghapus kontrak")
+	}
+
+	var meta struct {
+		ContractNumber string `db:"ContractNumber"`
+		PropertyID     int64  `db:"PropertyId"`
+		UnitID         int64  `db:"UnitId"`
+		Status         string `db:"Status"`
+	}
+	if err := h.DB.Get(&meta, `
+		SELECT ContractNumber, PropertyId, UnitId, Status
+		FROM dbo.RentalContract
+		WHERE ContractId = @p1 AND TenantId = @p2
+	`, id, tenantID); err != nil {
+		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Kontrak tidak ditemukan")
+	}
+
+	if strings.EqualFold(meta.Status, "ACTIVE") {
+		return models.SendError(c, fiber.StatusConflict, "CONTRACT_ACTIVE", "Kontrak masih berstatus ACTIVE. Akhiri (Terminate) atau lakukan Check-Out terlebih dahulu sebelum menghapus.")
+	}
+
+	var activeStayCount int
+	_ = h.DB.Get(&activeStayCount, `
+		SELECT COUNT(1) FROM dbo.Stay
+		WHERE ContractId = @p1 AND TenantId = @p2 AND CheckOutDate IS NULL AND Status = 'ACTIVE'
+	`, id, tenantID)
+	if activeStayCount > 0 {
+		return models.SendError(c, fiber.StatusConflict, "STAY_ACTIVE", "Penghuni pada kontrak ini masih berstatus aktif (belum Check-Out).")
+	}
+
+	tx, err := h.DB.Beginx()
+	if err != nil {
+		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal memulai transaksi hapus kontrak")
+	}
+	defer tx.Rollback()
+
+	deleteQueries := []string{
+		`DELETE FROM dbo.Payment WHERE InvoiceId IN (SELECT InvoiceId FROM dbo.Invoice WHERE ContractId = @p1 AND TenantId = @p2)`,
+		`DELETE FROM dbo.InvoiceDetail WHERE InvoiceId IN (SELECT InvoiceId FROM dbo.Invoice WHERE ContractId = @p1 AND TenantId = @p2)`,
+		`DELETE FROM dbo.Invoice WHERE ContractId = @p1 AND TenantId = @p2`,
+		`DELETE FROM dbo.Stay WHERE ContractId = @p1 AND TenantId = @p2`,
+		`DELETE FROM dbo.ContractCustomer WHERE ContractId = @p1 AND TenantId = @p2`,
+		`DELETE FROM dbo.RentalContract WHERE ContractId = @p1 AND TenantId = @p2`,
+	}
+	for _, q := range deleteQueries {
+		if _, err := tx.Exec(q, id, tenantID); err != nil {
+			log.Println("SQL ERROR Contract.Delete:", err)
+			return models.SendError(c, fiber.StatusConflict, "FK_CONSTRAINT", "Kontrak tidak dapat dihapus karena masih terhubung dengan data lain di database.")
+		}
+	}
+
+	if err := tx.Commit(); err != nil {
+		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal menyelesaikan penghapusan kontrak")
+	}
+
+	LogAudit(h.DB, tenantID, &userID, "RentalContract", &id, "HARD_DELETE", fiber.Map{
+		"contractNumber": meta.ContractNumber,
+		"propertyId":     meta.PropertyID,
+		"unitId":         meta.UnitID,
+		"status":         meta.Status,
+	}, nil, c.IP())
+
+	return models.SendSuccess(c, fiber.StatusOK, "Kontrak beserta riwayat masa inap dan tagihannya berhasil dihapus permanen", nil, nil)
 }

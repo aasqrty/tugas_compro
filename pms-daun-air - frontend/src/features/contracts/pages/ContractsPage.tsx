@@ -1,8 +1,9 @@
 import { useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { useQueryClient } from "@tanstack/react-query";
-import { Ban, FilePlus2, LogIn, LogOut } from "lucide-react";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { Ban, FilePlus2, LogIn, LogOut, Trash2 } from "lucide-react";
 import { StatusBadge } from "@/components/shared/StatusBadge";
+import apiClient from "@/lib/axios";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -243,6 +244,22 @@ export default function ContractsPage() {
   const [modalPropertyId, setModalPropertyId] = useState<string>("");
   const [terminatingContract, setTerminatingContract] =
     useState<RentalContractItem | null>(null);
+  const [deletingContract, setDeletingContract] =
+    useState<RentalContractItem | null>(null);
+
+  const deleteContractMutation = useMutation({
+    mutationFn: async (contractId: string) => {
+      await apiClient.delete(`/contracts/${contractId}`);
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["contracts"] });
+      void queryClient.invalidateQueries({ queryKey: ["invoices"] });
+      void queryClient.invalidateQueries({ queryKey: ["units"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      void queryClient.invalidateQueries({ queryKey: ["trash-dependencies"] });
+    },
+  });
+
   const [stayModal, setStayModal] = useState<{
     mode: "CHECK_IN" | "CHECK_OUT";
     contract: RentalContractItem;
@@ -271,24 +288,24 @@ export default function ContractsPage() {
       const pendingRows =
         page === 1
           ? pendingCreateRequests.map((req) =>
-              buildSyntheticContractRow(
-                req,
-                "CREATE_PENDING",
-                modalUnits,
-                customers
-              )
+            buildSyntheticContractRow(
+              req,
+              "CREATE_PENDING",
+              modalUnits,
+              customers
             )
+          )
           : [];
       const rejectedRows =
         page === 1
           ? rejectedCreateRequests.map((req) =>
-              buildSyntheticContractRow(
-                req,
-                "CREATE_REJECTED",
-                modalUnits,
-                customers
-              )
+            buildSyntheticContractRow(
+              req,
+              "CREATE_REJECTED",
+              modalUnits,
+              customers
             )
+          )
           : [];
       return [...pendingRows, ...rejectedRows, ...filteredContracts];
     }
@@ -586,107 +603,125 @@ export default function ContractsPage() {
     },
     ...(isStaysView
       ? [
-          {
-            key: "actions",
-            header: "Aksi Stay",
-            className: "text-right",
-            render: (row: ContractTableRow) => {
-              if (row._requestMeta?.variant === "TARGET_PENDING") {
-                return (
-                  <Button size="sm" variant="outline" disabled>
-                    Menunggu Review
-                  </Button>
-                );
-              }
-              if (row.contractStatus === "TERMINATED") {
-                return (
-                  <StatusBadge status="TERMINATED" label="Terminated" />
-                );
-              }
-              if (!row.stay) {
-                return (
-                  <Button
-                    size="sm"
-                    onClick={() => openStayModal("CHECK_IN", row)}
-                    disabled={isStayPending}
-                  >
-                    <LogIn className="mr-1.5 h-3.5 w-3.5" />
-                    Check-In
-                  </Button>
-                );
-              }
-              if (row.stay.stayStatus === "ACTIVE") {
-                return (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => openStayModal("CHECK_OUT", row)}
-                    disabled={isStayPending}
-                  >
-                    <LogOut className="mr-1.5 h-3.5 w-3.5" />
-                    Check-Out
-                  </Button>
-                );
-              }
+        {
+          key: "actions",
+          header: "Aksi Stay",
+          className: "text-right",
+          render: (row: ContractTableRow) => {
+            if (row._requestMeta?.variant === "TARGET_PENDING") {
               return (
-                <span className="text-xs text-muted-foreground">
-                  Kontrak Tersimpan
-                </span>
+                <Button size="sm" variant="outline" disabled>
+                  Menunggu Review
+                </Button>
               );
-            },
+            }
+            if (row.contractStatus === "TERMINATED") {
+              return (
+                <StatusBadge status="TERMINATED" label="Terminated" />
+              );
+            }
+            if (!row.stay) {
+              return (
+                <Button
+                  size="sm"
+                  onClick={() => openStayModal("CHECK_IN", row)}
+                  disabled={isStayPending}
+                >
+                  <LogIn className="mr-1.5 h-3.5 w-3.5" />
+                  Check-In
+                </Button>
+              );
+            }
+            if (row.stay.stayStatus === "ACTIVE") {
+              return (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => openStayModal("CHECK_OUT", row)}
+                  disabled={isStayPending}
+                >
+                  <LogOut className="mr-1.5 h-3.5 w-3.5" />
+                  Check-Out
+                </Button>
+              );
+            }
+            return (
+              <span className="text-xs text-muted-foreground">
+                Kontrak Tersimpan
+              </span>
+            );
           },
-        ]
+        },
+      ]
       : !isStaff
         ? [
-            {
-              key: "contractActions",
-              header: "Status & Aksi",
-              className: "text-right",
-              render: (row: ContractTableRow) => (
-                <div className="flex flex-wrap items-center justify-end gap-2">
-                  <StatusBadge status={row.contractStatus} />
-                  {row.contractStatus === "ACTIVE" && (
+          {
+            key: "contractActions",
+            header: "Status & Aksi",
+            className: "text-right",
+            render: (row: ContractTableRow) => (
+              <div className="flex flex-wrap items-center justify-end gap-2">
+                <StatusBadge status={row.contractStatus} />
+                {row.contractStatus === "ACTIVE" && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    disabled={terminateContractMutation.isPending}
+                    onClick={() => {
+                      setErrorBanner(null);
+                      setRequestNotice(null);
+                      setTerminatingContract(row);
+                    }}
+                  >
+                    <Ban className="mr-1.5 h-3.5 w-3.5" />
+                    Terminate
+                  </Button>
+                )}
+                {row.contractStatus !== "ACTIVE" &&
+                  row.stay?.stayStatus !== "ACTIVE" && (
                     <Button
                       size="sm"
                       variant="outline"
                       className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
-                      disabled={terminateContractMutation.isPending}
+                      disabled={deleteContractMutation.isPending}
                       onClick={() => {
                         setErrorBanner(null);
-                        setTerminatingContract(row);
+                        setRequestNotice(null);
+                        setDeletingContract(row);
                       }}
                     >
-                      <Ban className="mr-1.5 h-3.5 w-3.5" />
-                      Terminate
+                      <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+                      Hapus
                     </Button>
                   )}
-                </div>
-              ),
-            },
-          ]
+              </div>
+            ),
+          },
+        ]
         : []),
     ...(isStaff
       ? [
-          {
-            key: "requestStatus",
-            header: "Status Request",
-            className: "text-right",
-            render: (row: ContractTableRow) =>
-              row._requestMeta ? (
-                <StaffRequestStatusCell
-                  variant={row._requestMeta.variant}
-                  request={row._requestMeta.request}
-                  onDelete={(req) => {
-                    clearDeleteError();
-                    setDeletingRequest(req);
-                  }}
-                  isDeleting={isDeletingRequest}
-                />
-              ) : (
-                <StaffRequestStatusCell variant="APPROVED" />
-              ),
-          },
-        ]
+        {
+          key: "requestStatus",
+          header: "Status Request",
+          className: "text-right",
+          render: (row: ContractTableRow) =>
+            row._requestMeta ? (
+              <StaffRequestStatusCell
+                variant={row._requestMeta.variant}
+                request={row._requestMeta.request}
+                onDelete={(req) => {
+                  clearDeleteError();
+                  setDeletingRequest(req);
+                }}
+                isDeleting={isDeletingRequest}
+              />
+            ) : (
+              <StaffRequestStatusCell variant="APPROVED" />
+            ),
+        },
+      ]
       : []),
   ];
 
@@ -754,7 +789,7 @@ export default function ContractsPage() {
         isLoading={isLoading || isRequestsLoading}
         rowClassName={(row) =>
           row._requestMeta?.variant === "CREATE_PENDING" ||
-          row._requestMeta?.variant === "TARGET_PENDING"
+            row._requestMeta?.variant === "TARGET_PENDING"
             ? "bg-amber-50/40"
             : undefined
         }
@@ -966,6 +1001,62 @@ export default function ContractsPage() {
               {terminateContractMutation.isPending
                 ? "Memproses..."
                 : "Ya, Terminate Kontrak"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+
+      <AlertDialog
+        open={Boolean(deletingContract)}
+        onOpenChange={(open) => {
+          if (!open && !deleteContractMutation.isPending) {
+            setDeletingContract(null);
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Hapus Permanen Kontrak {deletingContract?.contractNumber}?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              Tindakan ini tidak dapat dibatalkan. Riwayat kontrak{" "}
+              <strong>{deletingContract?.contractNumber}</strong> beserta data
+              masa inap (Stay) dan tagihan terkait akan dihapus permanen dari
+              database.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleteContractMutation.isPending}>
+              Batal
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={deleteContractMutation.isPending}
+              onClick={async () => {
+                if (!deletingContract || deleteContractMutation.isPending)
+                  return;
+                const target = deletingContract;
+                try {
+                  setErrorBanner(null);
+                  await deleteContractMutation.mutateAsync(target.id);
+                  setRequestNotice(
+                    `Kontrak ${target.contractNumber} berhasil dihapus secara permanen.`
+                  );
+                  setDeletingContract(null);
+                } catch (err) {
+                  setErrorBanner(
+                    err instanceof Error
+                      ? err.message
+                      : "Gagal menghapus kontrak."
+                  );
+                  setDeletingContract(null);
+                }
+              }}
+            >
+              {deleteContractMutation.isPending
+                ? "Menghapus..."
+                : "Ya, Hapus Permanen"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>

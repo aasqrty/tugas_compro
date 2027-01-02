@@ -1,8 +1,9 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import {
   Building2,
   ChevronDown,
+  GitBranch,
   Plus,
   RotateCcw,
   Search,
@@ -31,6 +32,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { DataTable, type ColumnDef } from "@/components/ui/DataTable";
+import { TrashDependenciesDialog } from "@/components/shared/TrashDependenciesDialog";
 import { useAuthStore } from "@/stores/auth-store";
 import {
   fetchBuildingsByProperty,
@@ -101,9 +103,19 @@ export default function FacilitiesPage() {
     useState<FacilityItem | null>(null);
   const [permanentDeletingFacility, setPermanentDeletingFacility] =
     useState<FacilityItem | null>(null);
+  const [inspectingFacility, setInspectingFacility] =
+    useState<FacilityItem | null>(null);
+  const [failedPermanentTarget, setFailedPermanentTarget] =
+    useState<FacilityItem | null>(null);
   const [restoringId, setRestoringId] = useState<string | null>(null);
 
   const isTrashTab = canDeleteFacility && activeTab === "TRASH";
+
+  const resetBanners = () => {
+    setErrorBanner(null);
+    setSuccessBanner(null);
+    setFailedPermanentTarget(null);
+  };
 
   const targetProperties = useMemo(() => {
     if (propertyFilter === "ALL") return properties;
@@ -340,6 +352,17 @@ export default function FacilitiesPage() {
     resolvedModalPropertyId
   );
 
+  // Sinkronkan gedung otomatis menyesuaikan unit kamar yang terpilih di modal
+  useEffect(() => {
+    if (!open || !unitId || modalUnits.length === 0) return;
+    const matchedUnit = modalUnits.find((u) => u.id === unitId);
+    if (!matchedUnit) return;
+    const expectedBuildingId = matchedUnit.buildingId || "UNASSIGNED";
+    if (modalBuildingId !== expectedBuildingId) {
+      setModalBuildingId(expectedBuildingId);
+    }
+  }, [open, unitId, modalUnits, modalBuildingId]);
+
   const hasUnassignedModalUnits = useMemo(
     () => modalUnits.some((u) => !u.buildingId),
     [modalUnits]
@@ -366,8 +389,7 @@ export default function FacilitiesPage() {
   };
 
   const handleOpenCreateModal = () => {
-    setErrorBanner(null);
-    setSuccessBanner(null);
+    resetBanners();
     setFormError(null);
     setEditingFacility(null);
     const defaultPropId =
@@ -376,15 +398,21 @@ export default function FacilitiesPage() {
         : properties.some((p) => p.id === activePropertyId)
           ? activePropertyId
           : (properties[0]?.id ?? "");
-    setModalPropertyId(defaultPropId);
-    setModalBuildingId(
-      propertyFilter !== "ALL" && buildingFilter !== "ALL"
+
+    const preselectedUnitId =
+      unitFilter !== "ALL" && unitFilter !== "COMMON" ? unitFilter : "";
+    const preselectedUnit = preselectedUnitId
+      ? unitMapById[preselectedUnitId]
+      : undefined;
+    const preselectedBuildingId = preselectedUnit
+      ? preselectedUnit.buildingId || "UNASSIGNED"
+      : propertyFilter !== "ALL" && buildingFilter !== "ALL"
         ? buildingFilter
-        : "ALL"
-    );
-    setUnitId(
-      unitFilter !== "ALL" && unitFilter !== "COMMON" ? unitFilter : ""
-    );
+        : "ALL";
+
+    setModalPropertyId(defaultPropId);
+    setModalBuildingId(preselectedBuildingId);
+    setUnitId(preselectedUnitId);
     setTypeCode(facilityTypes[0]?.typeCode ?? "FURNITURE");
     setName("");
     setCondition("GOOD");
@@ -393,8 +421,7 @@ export default function FacilitiesPage() {
   };
 
   const handleOpenEditModal = (row: FacilityItem) => {
-    setErrorBanner(null);
-    setSuccessBanner(null);
+    resetBanners();
     setFormError(null);
     const linkedUnit = resolveLinkedUnit(row);
     const resolvedBId = row.buildingId || linkedUnit?.buildingId || "";
@@ -413,6 +440,15 @@ export default function FacilitiesPage() {
     setCondition(row.condition);
     setDescription(row.description ?? "");
     setOpen(true);
+  };
+
+  const handleModalUnitChange = (nextUnitId: string) => {
+    setUnitId(nextUnitId);
+    if (!nextUnitId) return;
+    const chosenUnit = modalUnits.find((u) => u.id === nextUnitId);
+    if (chosenUnit) {
+      setModalBuildingId(chosenUnit.buildingId || "UNASSIGNED");
+    }
   };
 
   const handleOpenChange = (nextOpen: boolean) => {
@@ -434,15 +470,18 @@ export default function FacilitiesPage() {
       return;
     }
 
+    const selectedUnit = unitId
+      ? modalUnits.find((u) => u.id === unitId)
+      : undefined;
     const selectedBuildingId =
-      modalBuildingId !== "ALL" && modalBuildingId !== "UNASSIGNED"
+      selectedUnit?.buildingId ||
+      (modalBuildingId !== "ALL" && modalBuildingId !== "UNASSIGNED"
         ? modalBuildingId
-        : null;
+        : null);
 
     try {
       setFormError(null);
-      setErrorBanner(null);
-      setSuccessBanner(null);
+      resetBanners();
 
       if (editingFacility) {
         await updateMutation.mutateAsync({
@@ -480,8 +519,7 @@ export default function FacilitiesPage() {
   const handleConfirmDelete = async () => {
     if (!deletingFacility || deleteMutation.isPending) return;
     try {
-      setErrorBanner(null);
-      setSuccessBanner(null);
+      resetBanners();
       await deleteMutation.mutateAsync(deletingFacility.id);
       setSuccessBanner(
         `Fasilitas "${deletingFacility.name}" dipindahkan ke Tempat Sampah (Trash).`
@@ -497,8 +535,7 @@ export default function FacilitiesPage() {
 
   const handleRestoreFacility = async (row: FacilityItem) => {
     if (restoreMutation.isPending) return;
-    setErrorBanner(null);
-    setSuccessBanner(null);
+    resetBanners();
     setRestoringId(row.id);
     try {
       await restoreMutation.mutateAsync(row.id);
@@ -516,12 +553,12 @@ export default function FacilitiesPage() {
 
   const handleConfirmPermanentDelete = async () => {
     if (!permanentDeletingFacility || permanentDeleteMutation.isPending) return;
+    const target = permanentDeletingFacility;
     try {
-      setErrorBanner(null);
-      setSuccessBanner(null);
-      await permanentDeleteMutation.mutateAsync(permanentDeletingFacility.id);
+      resetBanners();
+      await permanentDeleteMutation.mutateAsync(target.id);
       setSuccessBanner(
-        `Fasilitas "${permanentDeletingFacility.name}" berhasil dihapus secara permanen.`
+        `Fasilitas "${target.name}" berhasil dihapus secara permanen.`
       );
       setPermanentDeletingFacility(null);
     } catch (err) {
@@ -530,6 +567,7 @@ export default function FacilitiesPage() {
           ? err.message
           : "Gagal menghapus fasilitas secara permanen."
       );
+      setFailedPermanentTarget(target);
       setPermanentDeletingFacility(null);
     }
   };
@@ -580,7 +618,7 @@ export default function FacilitiesPage() {
             value={row.condition}
             disabled={updateConditionMutation.isPending}
             onChange={(e) => {
-              setErrorBanner(null);
+              resetBanners();
               updateConditionMutation.mutate(
                 {
                   id: row.id,
@@ -620,7 +658,19 @@ export default function FacilitiesPage() {
       header: "Aksi",
       render: (row) =>
         isTrashTab ? (
-          <div className="inline-flex items-center gap-2 text-sm whitespace-nowrap">
+          <div className="inline-flex flex-wrap items-center gap-2 text-sm">
+            <button
+              type="button"
+              onClick={() => {
+                resetBanners();
+                setInspectingFacility(row);
+              }}
+              className="inline-flex items-center gap-1 font-medium text-[#475569] hover:text-[#0F172A] hover:underline"
+            >
+              <GitBranch className="h-3.5 w-3.5" />
+              Item Terkait
+            </button>
+            <span className="text-[#CBD5E1]">·</span>
             <button
               type="button"
               onClick={() => void handleRestoreFacility(row)}
@@ -634,8 +684,7 @@ export default function FacilitiesPage() {
             <button
               type="button"
               onClick={() => {
-                setErrorBanner(null);
-                setSuccessBanner(null);
+                resetBanners();
                 setPermanentDeletingFacility(row);
               }}
               disabled={permanentDeleteMutation.isPending}
@@ -661,8 +710,7 @@ export default function FacilitiesPage() {
                 <button
                   type="button"
                   onClick={() => {
-                    setErrorBanner(null);
-                    setSuccessBanner(null);
+                    resetBanners();
                     setDeletingFacility(row);
                   }}
                   disabled={deleteMutation.isPending}
@@ -700,8 +748,20 @@ export default function FacilitiesPage() {
       </div>
 
       {errorBanner && (
-        <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
-          {errorBanner}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-destructive/40 bg-destructive/10 px-4 py-3 text-sm text-destructive">
+          <span>{errorBanner}</span>
+          {failedPermanentTarget && (
+            <button
+              type="button"
+              onClick={() => {
+                setInspectingFacility(failedPermanentTarget);
+                setFailedPermanentTarget(null);
+              }}
+              className="font-semibold underline hover:opacity-80"
+            >
+              Lihat Item Terkait →
+            </button>
+          )}
         </div>
       )}
 
@@ -718,19 +778,19 @@ export default function FacilitiesPage() {
             type="button"
             onClick={() => {
               setActiveTab("ACTIVE");
-              setErrorBanner(null);
+              resetBanners();
             }}
             className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition-colors ${!isTrashTab
-                ? "bg-[#166534] text-[#FFFFFF]"
-                : "bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0]"
+              ? "bg-[#166534] text-[#FFFFFF]"
+              : "bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0]"
               }`}
           >
             <Building2 className="h-4 w-4" />
             Fasilitas Aktif
             <span
               className={`rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ${!isTrashTab
-                  ? "bg-white/20 text-white"
-                  : "bg-white text-[#475569]"
+                ? "bg-white/20 text-white"
+                : "bg-white text-[#475569]"
                 }`}
             >
               {allFacilities.length}
@@ -741,21 +801,21 @@ export default function FacilitiesPage() {
             type="button"
             onClick={() => {
               setActiveTab("TRASH");
-              setErrorBanner(null);
+              resetBanners();
             }}
             className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition-colors ${isTrashTab
-                ? "bg-[#DC2626] text-[#FFFFFF]"
-                : "bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0]"
+              ? "bg-[#DC2626] text-[#FFFFFF]"
+              : "bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0]"
               }`}
           >
             <Trash2 className="h-4 w-4" />
             Tempat Sampah (Trash)
             <span
               className={`rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ${isTrashTab
-                  ? "bg-white/20 text-white"
-                  : allDeletedFacilities.length > 0
-                    ? "bg-[#FEE2E2] text-[#DC2626]"
-                    : "bg-white text-[#475569]"
+                ? "bg-white/20 text-white"
+                : allDeletedFacilities.length > 0
+                  ? "bg-[#FEE2E2] text-[#DC2626]"
+                  : "bg-white text-[#475569]"
                 }`}
             >
               {allDeletedFacilities.length}
@@ -836,7 +896,16 @@ export default function FacilitiesPage() {
             <select
               aria-label="Filter ruangan"
               value={unitFilter}
-              onChange={(e) => setUnitFilter(e.target.value)}
+              onChange={(e) => {
+                const nextUnitId = e.target.value;
+                setUnitFilter(nextUnitId);
+                if (nextUnitId !== "ALL" && nextUnitId !== "COMMON") {
+                  const chosen = unitMapById[nextUnitId];
+                  if (chosen) {
+                    setBuildingFilter(chosen.buildingId || "UNASSIGNED");
+                  }
+                }
+              }}
               className="h-10 w-full cursor-pointer appearance-none rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] pr-9 pl-3.5 text-sm text-[#0F172A] outline-none focus:border-[#166534] lg:w-52"
             >
               <option value="ALL">All rooms</option>
@@ -975,7 +1044,7 @@ export default function FacilitiesPage() {
                 id="facility-unit"
                 value={unitId}
                 disabled={isModalUnitsLoading || isSubmitting}
-                onChange={(e) => setUnitId(e.target.value)}
+                onChange={(e) => handleModalUnitChange(e.target.value)}
                 className="flex h-8 w-full rounded-lg border border-input bg-background px-2.5 text-sm disabled:cursor-not-allowed disabled:opacity-60"
               >
                 <option value="">
@@ -1163,6 +1232,26 @@ export default function FacilitiesPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {/* Trash Dependencies Inspector Dialog */}
+      <TrashDependenciesDialog
+        open={Boolean(inspectingFacility)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setInspectingFacility(null);
+        }}
+        entityType="FACILITY"
+        entityId={inspectingFacility?.id ?? null}
+        entityName={inspectingFacility?.name}
+        onDeleted={() => {
+          if (inspectingFacility) {
+            setSuccessBanner(
+              `Fasilitas "${inspectingFacility.name}" berhasil dihapus secara permanen.`
+            );
+          }
+          setFailedPermanentTarget(null);
+          setInspectingFacility(null);
+        }}
+      />
     </div>
   );
 }

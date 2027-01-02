@@ -2,8 +2,11 @@ import { useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import {
-  Building2,
   ChevronDown,
+  DoorOpen,
+  Eye,
+  GitBranch,
+  Pencil,
   Plus,
   RotateCcw,
   Search,
@@ -20,6 +23,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { StatusBadge } from "@/components/shared/StatusBadge";
+import { TrashDependenciesDialog } from "@/components/shared/TrashDependenciesDialog";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatRupiah } from "@/lib/utils";
@@ -56,15 +60,19 @@ function TableSkeleton({ rows = 4 }: { rows?: number }) {
           key={idx}
           className="flex items-center justify-between gap-4 px-6 py-4"
         >
-          <div className="space-y-1.5">
-            <Skeleton className="h-4 w-24" />
-            <Skeleton className="h-3 w-16" />
+          <div className="flex items-center gap-3">
+            <Skeleton className="h-9 w-9 rounded-lg" />
+            <div className="space-y-1.5">
+              <Skeleton className="h-4 w-20" />
+              <Skeleton className="h-3 w-28" />
+            </div>
           </div>
+          <Skeleton className="h-4 w-28" />
           <Skeleton className="h-4 w-24" />
+          <Skeleton className="h-4 w-16" />
           <Skeleton className="h-4 w-24" />
-          <Skeleton className="h-4 w-20" />
           <Skeleton className="h-6 w-20 rounded-full" />
-          <Skeleton className="h-4 w-24" />
+          <Skeleton className="h-6 w-36 rounded-md" />
         </div>
       ))}
     </div>
@@ -120,11 +128,20 @@ export default function UnitsPage() {
   const [deletingUnit, setDeletingUnit] = useState<UnitItem | null>(null);
   const [permanentDeletingUnit, setPermanentDeletingUnit] =
     useState<UnitItem | null>(null);
+  const [inspectingUnit, setInspectingUnit] = useState<UnitItem | null>(null);
+  const [failedPermanentTarget, setFailedPermanentTarget] =
+    useState<UnitItem | null>(null);
   const [restoringId, setRestoringId] = useState<string | null>(null);
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
   const [successBanner, setSuccessBanner] = useState<string | null>(null);
 
   const isTrashTab = isSuperAdmin && activeTab === "TRASH";
+
+  const resetBanners = () => {
+    setErrorBanner(null);
+    setSuccessBanner(null);
+    setFailedPermanentTarget(null);
+  };
 
   const targetProperties = useMemo(() => {
     if (selectedPropertyId === "ALL") return properties;
@@ -263,8 +280,7 @@ export default function UnitsPage() {
   const handleSaveUnit = async (values: UnitFormValues) => {
     if (createMutation.isPending || updateMutation.isPending) return;
     try {
-      setErrorBanner(null);
-      setSuccessBanner(null);
+      resetBanners();
       if (editingUnit) {
         await updateMutation.mutateAsync({
           id: editingUnit.id,
@@ -286,21 +302,20 @@ export default function UnitsPage() {
 
   const handleRequestDeleteUnit = (unit: UnitItem) => {
     if (unit.status === "OCCUPIED") {
+      resetBanners();
       setErrorBanner(
         `Unit ${unit.unitCode} berstatus OCCUPIED dan tidak dapat dihapus.`
       );
       return;
     }
-    setErrorBanner(null);
-    setSuccessBanner(null);
+    resetBanners();
     setDeletingUnit(unit);
   };
 
   const handleConfirmDeleteUnit = async () => {
     if (!deletingUnit || deleteMutation.isPending) return;
     try {
-      setErrorBanner(null);
-      setSuccessBanner(null);
+      resetBanners();
       await deleteMutation.mutateAsync(deletingUnit.id);
       setSuccessBanner(
         `Unit "${deletingUnit.unitCode}" dipindahkan ke Tempat Sampah (Trash).`
@@ -316,8 +331,7 @@ export default function UnitsPage() {
 
   const handleRestoreUnit = async (unit: UnitItem) => {
     if (restoreUnitMutation.isPending) return;
-    setErrorBanner(null);
-    setSuccessBanner(null);
+    resetBanners();
     setRestoringId(unit.id);
     try {
       await restoreUnitMutation.mutateAsync(unit.id);
@@ -335,12 +349,12 @@ export default function UnitsPage() {
 
   const handleConfirmPermanentDeleteUnit = async () => {
     if (!permanentDeletingUnit || permanentDeleteUnitMutation.isPending) return;
+    const target = permanentDeletingUnit;
     try {
-      setErrorBanner(null);
-      setSuccessBanner(null);
-      await permanentDeleteUnitMutation.mutateAsync(permanentDeletingUnit.id);
+      resetBanners();
+      await permanentDeleteUnitMutation.mutateAsync(target.id);
       setSuccessBanner(
-        `Unit "${permanentDeletingUnit.unitCode}" berhasil dihapus secara permanen.`
+        `Unit "${target.unitCode}" berhasil dihapus secara permanen.`
       );
       setPermanentDeletingUnit(null);
     } catch (err) {
@@ -349,19 +363,20 @@ export default function UnitsPage() {
           ? err.message
           : "Gagal menghapus unit secara permanen."
       );
+      setFailedPermanentTarget(target);
       setPermanentDeletingUnit(null);
     }
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Page Header */}
-      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-start">
+      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
         <div>
-          <h2 className="text-[32px] leading-tight font-bold tracking-tight text-[#0F172A]">
+          <h2 className="text-[26px] leading-tight font-bold tracking-tight text-[#0F172A]">
             Rooms / Units
           </h2>
-          <p className="mt-1 text-base font-normal text-[#64748B]">
+          <p className="mt-0.5 text-sm font-normal text-[#64748B]">
             Manage rooms and units across properties.
           </p>
         </div>
@@ -370,14 +385,13 @@ export default function UnitsPage() {
           <Button
             type="button"
             onClick={() => {
-              setErrorBanner(null);
-              setSuccessBanner(null);
+              resetBanners();
               setEditingUnit(null);
               setDialogPropertyId(defaultPropertyId);
               setDialogOpen(true);
             }}
             disabled={properties.length === 0}
-            className="h-10 self-start rounded-lg bg-[#166534] px-4 text-sm font-semibold text-[#FFFFFF] hover:bg-[#15803D] sm:self-auto"
+            className="h-10 self-start rounded-lg bg-[#166534] px-4 text-sm font-semibold text-[#FFFFFF] shadow-xs hover:bg-[#15803D] sm:self-auto"
           >
             <Plus className="mr-1.5 h-4 w-4" />
             Add Room
@@ -386,8 +400,20 @@ export default function UnitsPage() {
       </div>
 
       {errorBanner && (
-        <div className="rounded-xl border border-[#FECACA] bg-[#FEE2E2]/60 px-4 py-3 text-sm text-[#DC2626]">
-          {errorBanner}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#FECACA] bg-[#FEE2E2]/60 px-4 py-3 text-sm text-[#DC2626]">
+          <span>{errorBanner}</span>
+          {failedPermanentTarget && (
+            <button
+              type="button"
+              onClick={() => {
+                setInspectingUnit(failedPermanentTarget);
+                setFailedPermanentTarget(null);
+              }}
+              className="font-semibold underline hover:text-[#991B1B]"
+            >
+              Lihat Item Terkait →
+            </button>
+          )}
         </div>
       )}
 
@@ -397,26 +423,26 @@ export default function UnitsPage() {
         </div>
       )}
 
-      {/* Tab Switcher: Aktif vs Tempat Sampah (Trash) */}
+      {/* Tab Switcher: Kamar Aktif vs Tempat Sampah (Trash) */}
       {isSuperAdmin && (
-        <div className="flex flex-wrap items-center gap-2 border-b border-[#E2E8F0] pb-3">
+        <div className="flex flex-wrap items-center gap-2.5 border-b border-[#E2E8F0] pb-4">
           <button
             type="button"
             onClick={() => {
               setActiveTab("ACTIVE");
-              setErrorBanner(null);
+              resetBanners();
             }}
             className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition-colors ${!isTrashTab
-                ? "bg-[#166534] text-[#FFFFFF]"
-                : "bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0]"
+                ? "bg-[#166534] text-[#FFFFFF] shadow-2xs"
+                : "bg-transparent text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]"
               }`}
           >
-            <Building2 className="h-4 w-4" />
+            <DoorOpen className="h-4 w-4" />
             Kamar Aktif
             <span
-              className={`rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ${!isTrashTab
+              className={`rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${!isTrashTab
                   ? "bg-white/20 text-white"
-                  : "bg-white text-[#475569]"
+                  : "bg-[#F1F5F9] text-[#64748B]"
                 }`}
             >
               {units.length}
@@ -427,21 +453,21 @@ export default function UnitsPage() {
             type="button"
             onClick={() => {
               setActiveTab("TRASH");
-              setErrorBanner(null);
+              resetBanners();
             }}
             className={`inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-sm font-medium transition-colors ${isTrashTab
-                ? "bg-[#DC2626] text-[#FFFFFF]"
-                : "bg-[#F1F5F9] text-[#475569] hover:bg-[#E2E8F0]"
+                ? "bg-[#DC2626] text-[#FFFFFF] shadow-2xs"
+                : "bg-transparent text-[#64748B] hover:bg-[#F1F5F9] hover:text-[#0F172A]"
               }`}
           >
             <Trash2 className="h-4 w-4" />
             Tempat Sampah (Trash)
             <span
-              className={`rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums ${isTrashTab
+              className={`rounded-full px-2 py-0.5 text-[11px] font-semibold tabular-nums ${isTrashTab
                   ? "bg-white/20 text-white"
                   : deletedUnits.length > 0
                     ? "bg-[#FEE2E2] text-[#DC2626]"
-                    : "bg-white text-[#475569]"
+                    : "bg-[#F1F5F9] text-[#64748B]"
                 }`}
             >
               {deletedUnits.length}
@@ -453,7 +479,7 @@ export default function UnitsPage() {
       {/* Search & Filter Toolbar */}
       <div className="flex flex-col gap-3 lg:flex-row lg:flex-wrap lg:items-center">
         <div className="relative w-full lg:w-72">
-          <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[#64748B]" />
+          <Search className="pointer-events-none absolute top-1/2 left-3.5 h-4 w-4 -translate-y-1/2 text-[#94A3B8]" />
           <input
             type="text"
             placeholder={
@@ -463,7 +489,7 @@ export default function UnitsPage() {
             }
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            className="h-10 w-full rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] pr-3 pl-10 text-sm text-[#0F172A] placeholder:text-[#64748B] outline-none focus:border-[#166534]"
+            className="h-10 w-full rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] pr-3 pl-10 text-sm text-[#0F172A] placeholder:text-[#94A3B8] shadow-2xs outline-none focus:border-[#166534]"
           />
         </div>
 
@@ -476,7 +502,7 @@ export default function UnitsPage() {
                 setSelectedPropertyId(e.target.value);
                 setSelectedBuildingId("ALL");
               }}
-              className="h-10 w-full cursor-pointer appearance-none rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] pr-9 pl-3.5 text-sm text-[#0F172A] outline-none focus:border-[#166534] lg:w-52"
+              className="h-10 w-full cursor-pointer appearance-none rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] pr-9 pl-3.5 text-sm text-[#0F172A] shadow-2xs outline-none focus:border-[#166534] lg:w-48"
             >
               <option value="ALL">All properties</option>
               {properties.map((p) => (
@@ -496,7 +522,7 @@ export default function UnitsPage() {
               aria-label="Filter gedung"
               value={selectedBuildingId}
               onChange={(e) => setSelectedBuildingId(e.target.value)}
-              className="h-10 w-full cursor-pointer appearance-none rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] pr-9 pl-3.5 text-sm text-[#0F172A] outline-none focus:border-[#166534] lg:w-48"
+              className="h-10 w-full cursor-pointer appearance-none rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] pr-9 pl-3.5 text-sm text-[#0F172A] shadow-2xs outline-none focus:border-[#166534] lg:w-44"
             >
               <option value="ALL">All buildings</option>
               {buildings.map((b) => (
@@ -517,7 +543,7 @@ export default function UnitsPage() {
               aria-label="Filter tipe kamar"
               value={selectedUnitTypeId}
               onChange={(e) => setSelectedUnitTypeId(e.target.value)}
-              className="h-10 w-full cursor-pointer appearance-none rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] pr-9 pl-3.5 text-sm text-[#0F172A] outline-none focus:border-[#166534] lg:w-44"
+              className="h-10 w-full cursor-pointer appearance-none rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] pr-9 pl-3.5 text-sm text-[#0F172A] shadow-2xs outline-none focus:border-[#166534] lg:w-44"
             >
               <option value="ALL">All room types</option>
               {unitTypes.map((t) => (
@@ -540,7 +566,7 @@ export default function UnitsPage() {
                 onChange={(e) =>
                   setStatusFilter(e.target.value as "ALL" | UnitStatus)
                 }
-                className="h-10 w-full cursor-pointer appearance-none rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] pr-9 pl-3.5 text-sm text-[#0F172A] outline-none focus:border-[#166534] lg:w-40"
+                className="h-10 w-full cursor-pointer appearance-none rounded-lg border border-[#E2E8F0] bg-[#FFFFFF] pr-9 pl-3.5 text-sm text-[#0F172A] shadow-2xs outline-none focus:border-[#166534] lg:w-40"
               >
                 <option value="ALL">All statuses</option>
                 <option value="AVAILABLE">Available</option>
@@ -557,7 +583,7 @@ export default function UnitsPage() {
       </div>
 
       {/* Desktop Table */}
-      <div className="hidden overflow-hidden rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] md:block">
+      <div className="hidden overflow-hidden rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] shadow-2xs md:block">
         {isUnitsLoading ? (
           <TableSkeleton rows={4} />
         ) : filteredUnits.length === 0 ? (
@@ -573,49 +599,81 @@ export default function UnitsPage() {
             <div className="overflow-x-auto">
               <table className="w-full border-collapse text-left">
                 <thead>
-                  <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-xs font-bold text-[#64748B]">
-                    <th className="px-6 py-3.5">Room</th>
-                    <th className="px-4 py-3.5">Building</th>
-                    <th className="px-4 py-3.5">Type</th>
-                    <th className="px-4 py-3.5">Floor</th>
-                    <th className="px-4 py-3.5">Base Rent</th>
-                    <th className="px-4 py-3.5">Status</th>
-                    <th className="px-6 py-3.5 text-right">Actions</th>
+                  <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-xs font-medium text-[#64748B]">
+                    <th className="px-6 py-3.5 font-medium">Room</th>
+                    <th className="px-4 py-3.5 font-medium">
+                      Property / Building
+                    </th>
+                    <th className="px-4 py-3.5 font-medium">Type</th>
+                    <th className="px-4 py-3.5 font-medium">Floor</th>
+                    <th className="px-4 py-3.5 font-medium">Base Rent</th>
+                    <th className="px-4 py-3.5 font-medium">Status</th>
+                    <th className="px-6 py-3.5 text-right font-medium">
+                      Actions
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E2E8F0] text-sm">
                   {filteredUnits.map((row) => {
                     const prop = propertyMap[row.propertyId];
+                    const propertyBuildingLabel = prop?.name
+                      ? `${prop.name} • ${row.buildingName ?? "Tanpa Gedung"}`
+                      : row.buildingName ?? "Tanpa Gedung";
+
                     return (
                       <tr
                         key={row.id}
                         className="transition-colors hover:bg-[#F8FAFC]"
                       >
                         <td className="px-6 py-4">
-                          <p className="font-bold text-[#0F172A]">
-                            {row.unitCode}
-                          </p>
-                          <p className="mt-0.5 max-w-44 truncate text-xs text-[#64748B]">
-                            {row.currentTenantName
-                              ? `Penghuni: ${row.currentTenantName}`
-                              : prop
-                                ? prop.propertyCode
-                                : row.notes || "—"}
-                          </p>
+                          <div className="flex items-center gap-3">
+                            <div
+                              className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${isTrashTab
+                                  ? "border-[#FECACA] bg-[#FEF2F2] text-[#DC2626]"
+                                  : "border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B]"
+                                }`}
+                            >
+                              <DoorOpen className="h-4 w-4" />
+                            </div>
+                            <div className="min-w-0">
+                              <p className="font-semibold text-[#0F172A]">
+                                {row.unitCode}
+                              </p>
+                              {row.currentTenantName ? (
+                                <p className="mt-0.5 flex items-center gap-1.5 text-xs text-[#64748B]">
+                                  <span>Penghuni:</span>
+                                  <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#E2E8F0] text-[10px] font-semibold text-[#334155]">
+                                    {row.currentTenantName
+                                      .charAt(0)
+                                      .toUpperCase()}
+                                  </span>
+                                  <span className="max-w-32 truncate font-medium text-[#334155]">
+                                    {row.currentTenantName}
+                                  </span>
+                                </p>
+                              ) : (
+                                <p className="mt-0.5 max-w-44 truncate text-xs text-[#64748B]">
+                                  {prop ? prop.propertyCode : row.notes || "—"}
+                                </p>
+                              )}
+                            </div>
+                          </div>
                         </td>
-                        <td className="px-4 py-4 text-[#0F172A]">
-                          {row.buildingName ?? "Tanpa Gedung"}
+                        <td className="px-4 py-4 font-medium text-[#334155]">
+                          {propertyBuildingLabel}
                         </td>
                         <td className="px-4 py-4">
-                          <p className="text-[#0F172A]">{row.unitTypeName}</p>
+                          <p className="font-medium text-[#0F172A]">
+                            {row.unitTypeName}
+                          </p>
                           <p className="text-xs text-[#64748B]">
                             Maks. {row.capacity} penghuni
                           </p>
                         </td>
-                        <td className="px-4 py-4 text-[#0F172A] tabular-nums">
-                          {row.floor}
+                        <td className="px-4 py-4 text-[#334155] tabular-nums">
+                          Floor {row.floor}
                         </td>
-                        <td className="px-4 py-4 font-medium text-[#0F172A] tabular-nums">
+                        <td className="px-4 py-4 font-semibold text-[#0F172A] tabular-nums">
                           {formatRupiah(row.baseRent)}
                         </td>
                         <td className="px-4 py-4">
@@ -623,67 +681,74 @@ export default function UnitsPage() {
                         </td>
                         <td className="px-6 py-4 text-right whitespace-nowrap">
                           {isTrashTab ? (
-                            <div className="inline-flex items-center gap-2 text-sm">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  resetBanners();
+                                  setInspectingUnit(row);
+                                }}
+                                className="inline-flex items-center gap-1 rounded-md border border-[#E2E8F0] bg-white px-2.5 py-1 text-xs font-medium text-[#475569] transition hover:bg-[#F8FAFC] hover:text-[#0F172A]"
+                              >
+                                <GitBranch className="h-3.5 w-3.5" />
+                                Item Terkait
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => void handleRestoreUnit(row)}
                                 disabled={restoreUnitMutation.isPending}
-                                className="inline-flex items-center gap-1 font-medium text-[#166534] hover:underline disabled:opacity-50"
+                                className="inline-flex items-center gap-1 rounded-md border border-[#BBF7D0] bg-[#F0FDF4] px-2.5 py-1 text-xs font-medium text-[#166534] transition hover:bg-[#DCFCE7] disabled:opacity-50"
                               >
                                 <RotateCcw className="h-3.5 w-3.5" />
                                 {restoringId === row.id
                                   ? "Memulihkan..."
                                   : "Pulihkan"}
                               </button>
-                              <span className="text-[#CBD5E1]">·</span>
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setErrorBanner(null);
-                                  setSuccessBanner(null);
+                                  resetBanners();
                                   setPermanentDeletingUnit(row);
                                 }}
                                 disabled={permanentDeleteUnitMutation.isPending}
-                                className="inline-flex items-center gap-1 font-medium text-[#DC2626] hover:underline disabled:opacity-50"
+                                className="inline-flex items-center gap-1 rounded-md border border-[#FECACA] bg-white px-2.5 py-1 text-xs font-medium text-[#DC2626] transition hover:bg-[#FEF2F2] disabled:opacity-50"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
                                 Hapus Permanen
                               </button>
                             </div>
                           ) : (
-                            <div className="inline-flex items-center gap-2 text-sm">
+                            <div className="inline-flex items-center gap-1">
                               <Link
                                 to={`/units/${row.id}`}
-                                className="font-medium text-[#166534] hover:underline"
+                                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[#166534] transition hover:bg-[#F0FDF4]"
                               >
+                                <Eye className="h-3.5 w-3.5" />
                                 View
                               </Link>
-                              <span className="text-[#CBD5E1]">·</span>
                               <button
                                 type="button"
                                 onClick={() => {
-                                  setErrorBanner(null);
-                                  setSuccessBanner(null);
+                                  resetBanners();
                                   setEditingUnit(row);
                                   setDialogPropertyId(row.propertyId);
                                   setDialogOpen(true);
                                 }}
-                                className="font-medium text-[#166534] hover:underline"
+                                className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[#166534] transition hover:bg-[#F0FDF4]"
                               >
+                                <Pencil className="h-3.5 w-3.5" />
                                 Edit
                               </button>
                               {isSuperAdmin && (
-                                <>
-                                  <span className="text-[#CBD5E1]">·</span>
-                                  <button
-                                    type="button"
-                                    onClick={() => handleRequestDeleteUnit(row)}
-                                    disabled={deleteMutation.isPending}
-                                    className="font-medium text-[#DC2626] hover:underline disabled:opacity-50"
-                                  >
-                                    Delete
-                                  </button>
-                                </>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRequestDeleteUnit(row)}
+                                  disabled={deleteMutation.isPending}
+                                  className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[#DC2626] transition hover:bg-[#FEF2F2] disabled:opacity-50"
+                                >
+                                  <Trash2 className="h-3.5 w-3.5" />
+                                  Delete
+                                </button>
                               )}
                             </div>
                           )}
@@ -713,113 +778,137 @@ export default function UnitsPage() {
           </div>
         ) : (
           <div className="space-y-3">
-            {filteredUnits.map((row) => (
-              <div
-                key={row.id}
-                className="rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] p-4"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <p className="text-base font-bold text-[#0F172A]">
-                      {row.unitCode}
-                    </p>
-                    <p className="text-xs text-[#64748B]">
-                      {row.buildingName ?? "Tanpa Gedung"} · Lantai {row.floor}
-                    </p>
+            {filteredUnits.map((row) => {
+              const prop = propertyMap[row.propertyId];
+              return (
+                <div
+                  key={row.id}
+                  className="rounded-xl border border-[#E2E8F0] bg-[#FFFFFF] p-4 shadow-2xs"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex min-w-0 items-start gap-2.5">
+                      <div
+                        className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border ${isTrashTab
+                            ? "border-[#FECACA] bg-[#FEF2F2] text-[#DC2626]"
+                            : "border-[#E2E8F0] bg-[#F8FAFC] text-[#64748B]"
+                          }`}
+                      >
+                        <DoorOpen className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <p className="text-base font-semibold text-[#0F172A]">
+                          {row.unitCode}
+                        </p>
+                        <p className="truncate text-xs text-[#64748B]">
+                          {prop?.name ? `${prop.name} • ` : ""}
+                          {row.buildingName ?? "Tanpa Gedung"} · Floor{" "}
+                          {row.floor}
+                        </p>
+                      </div>
+                    </div>
+                    <StatusBadge status={row.status} />
                   </div>
-                  <StatusBadge status={row.status} />
-                </div>
 
-                <div className="mt-3 grid grid-cols-2 gap-2 border-y border-[#E2E8F0] py-3 text-xs">
-                  <div>
-                    <p className="text-[#64748B]">Type</p>
-                    <p className="mt-0.5 font-medium text-[#0F172A]">
-                      {row.unitTypeName} ({row.capacity} org)
-                    </p>
+                  <div className="mt-3 grid grid-cols-2 gap-2 border-y border-[#E2E8F0] py-3 text-xs">
+                    <div>
+                      <p className="text-[#64748B]">Type</p>
+                      <p className="mt-0.5 font-medium text-[#0F172A]">
+                        {row.unitTypeName} ({row.capacity} org)
+                      </p>
+                    </div>
+                    <div className="text-right">
+                      <p className="text-[#64748B]">Base Rent</p>
+                      <p className="mt-0.5 font-semibold text-[#0F172A] tabular-nums">
+                        {formatRupiah(row.baseRent)}
+                      </p>
+                    </div>
                   </div>
-                  <div className="text-right">
-                    <p className="text-[#64748B]">Base Rent</p>
-                    <p className="mt-0.5 font-semibold text-[#0F172A]">
-                      {formatRupiah(row.baseRent)}
+
+                  {(row.currentTenantName || row.notes) && (
+                    <p className="mt-2.5 truncate text-xs text-[#64748B]">
+                      {row.currentTenantName
+                        ? `Penghuni: ${row.currentTenantName}`
+                        : row.notes}
                     </p>
-                  </div>
-                </div>
+                  )}
 
-                {(row.currentTenantName || row.notes) && (
-                  <p className="mt-2.5 truncate text-xs text-[#64748B]">
-                    {row.currentTenantName
-                      ? `Penghuni: ${row.currentTenantName}`
-                      : row.notes}
-                  </p>
-                )}
-
-                <div className="mt-3 flex items-center justify-end gap-3 text-sm">
-                  {isTrashTab ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => void handleRestoreUnit(row)}
-                        disabled={restoreUnitMutation.isPending}
-                        className="inline-flex items-center gap-1 font-medium text-[#166534] hover:underline disabled:opacity-50"
-                      >
-                        <RotateCcw className="h-3.5 w-3.5" />
-                        {restoringId === row.id ? "Memulihkan..." : "Pulihkan"}
-                      </button>
-                      <span className="text-[#CBD5E1]">·</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setErrorBanner(null);
-                          setSuccessBanner(null);
-                          setPermanentDeletingUnit(row);
-                        }}
-                        disabled={permanentDeleteUnitMutation.isPending}
-                        className="inline-flex items-center gap-1 font-medium text-[#DC2626] hover:underline disabled:opacity-50"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                        Hapus Permanen
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <Link
-                        to={`/units/${row.id}`}
-                        className="font-medium text-[#166534] hover:underline"
-                      >
-                        View
-                      </Link>
-                      <span className="text-[#CBD5E1]">·</span>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setErrorBanner(null);
-                          setSuccessBanner(null);
-                          setEditingUnit(row);
-                          setDialogPropertyId(row.propertyId);
-                          setDialogOpen(true);
-                        }}
-                        className="font-medium text-[#166534] hover:underline"
-                      >
-                        Edit
-                      </button>
-                      {isSuperAdmin && (
-                        <>
-                          <span className="text-[#CBD5E1]">·</span>
+                  <div className="mt-3 flex flex-wrap items-center justify-end gap-1.5">
+                    {isTrashTab ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            resetBanners();
+                            setInspectingUnit(row);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md border border-[#E2E8F0] bg-white px-2.5 py-1 text-xs font-medium text-[#475569]"
+                        >
+                          <GitBranch className="h-3.5 w-3.5" />
+                          Item Terkait
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleRestoreUnit(row)}
+                          disabled={restoreUnitMutation.isPending}
+                          className="inline-flex items-center gap-1 rounded-md border border-[#BBF7D0] bg-[#F0FDF4] px-2.5 py-1 text-xs font-medium text-[#166534] disabled:opacity-50"
+                        >
+                          <RotateCcw className="h-3.5 w-3.5" />
+                          {restoringId === row.id
+                            ? "Memulihkan..."
+                            : "Pulihkan"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            resetBanners();
+                            setPermanentDeletingUnit(row);
+                          }}
+                          disabled={permanentDeleteUnitMutation.isPending}
+                          className="inline-flex items-center gap-1 rounded-md border border-[#FECACA] bg-white px-2.5 py-1 text-xs font-medium text-[#DC2626] disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          Hapus Permanen
+                        </button>
+                      </>
+                    ) : (
+                      <>
+                        <Link
+                          to={`/units/${row.id}`}
+                          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[#166534] hover:bg-[#F0FDF4]"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                          View
+                        </Link>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            resetBanners();
+                            setEditingUnit(row);
+                            setDialogPropertyId(row.propertyId);
+                            setDialogOpen(true);
+                          }}
+                          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[#166534] hover:bg-[#F0FDF4]"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                          Edit
+                        </button>
+                        {isSuperAdmin && (
                           <button
                             type="button"
                             onClick={() => handleRequestDeleteUnit(row)}
                             disabled={deleteMutation.isPending}
-                            className="font-medium text-[#DC2626] hover:underline disabled:opacity-50"
+                            className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-[#DC2626] hover:bg-[#FEF2F2] disabled:opacity-50"
                           >
+                            <Trash2 className="h-3.5 w-3.5" />
                             Delete
                           </button>
-                        </>
-                      )}
-                    </>
-                  )}
+                        )}
+                      </>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
             <p className="pt-1 text-center text-xs text-[#64748B]">
               Showing {filteredUnits.length} records
             </p>
@@ -923,6 +1012,28 @@ export default function UnitsPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
+
+      {/* Trash Dependencies Inspector Dialog */}
+      <TrashDependenciesDialog
+        open={Boolean(inspectingUnit)}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setInspectingUnit(null);
+        }}
+        entityType="UNIT"
+        entityId={inspectingUnit?.id ?? null}
+        entityName={
+          inspectingUnit ? `Unit ${inspectingUnit.unitCode}` : undefined
+        }
+        onDeleted={() => {
+          if (inspectingUnit) {
+            setSuccessBanner(
+              `Unit "${inspectingUnit.unitCode}" berhasil dihapus secara permanen.`
+            );
+          }
+          setFailedPermanentTarget(null);
+          setInspectingUnit(null);
+        }}
+      />
     </div>
   );
 }

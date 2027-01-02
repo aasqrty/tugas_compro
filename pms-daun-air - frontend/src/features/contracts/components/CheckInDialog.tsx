@@ -46,6 +46,39 @@ interface CheckInDialogProps {
   isSubmitting: boolean;
 }
 
+const PHONE_DIGITS_REGEX = /^[0-9]{10,15}$/;
+const KTP_DIGITS_REGEX = /^[0-9]{16}$/;
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function normalizePhoneDigits(raw: string): string {
+  return raw.trim().replace(/[\s-]/g, "").replace(/^\+/, "");
+}
+
+function validateNewOccupantSlot(
+  slot: OccupantFormSlot,
+  index: number
+): string | null {
+  const prefix = `Penghuni ${index + 1}`;
+  const fullName = slot.fullName.trim();
+  const phoneDigits = normalizePhoneDigits(slot.phoneNumber);
+  const identityNumber = slot.identityNumber.trim();
+  const email = slot.email.trim();
+
+  if (fullName.length < 2) {
+    return `${prefix}: Nama lengkap wajib diisi minimal 2 karakter.`;
+  }
+  if (!PHONE_DIGITS_REGEX.test(phoneDigits)) {
+    return `${prefix}: Nomor telepon harus berupa 10–15 digit angka yang valid (contoh: 081234567890).`;
+  }
+  if (!KTP_DIGITS_REGEX.test(identityNumber)) {
+    return `${prefix}: Nomor KTP (NIK) harus tepat 16 digit angka.`;
+  }
+  if (email && !EMAIL_REGEX.test(email)) {
+    return `${prefix}: Format email tidak valid.`;
+  }
+  return null;
+}
+
 function createEmptySlot(): OccupantFormSlot {
   return {
     mode: "EXISTING",
@@ -65,7 +98,8 @@ function detectIsVilla(property?: PropertyItem): boolean {
     typeName?: string;
     typeCode?: string;
   };
-  const text = `${raw.propertyTypeCode ?? ""} ${raw.typeCode ?? ""} ${raw.propertyTypeName ?? ""} ${raw.typeName ?? ""} ${raw.name ?? ""}`.toUpperCase();
+  const text =
+    `${raw.propertyTypeCode ?? ""} ${raw.typeCode ?? ""} ${raw.propertyTypeName ?? ""} ${raw.typeName ?? ""} ${raw.name ?? ""}`.toUpperCase();
   return text.includes("VILLA");
 }
 
@@ -133,10 +167,12 @@ function CheckInDialogBody({
     setUnitId("");
     setMonthlyRent(0);
     setDepositAmount(0);
+    setSubmitError(null);
   };
 
   const handleUnitSelect = (nextUnitId: string) => {
     setUnitId(nextUnitId);
+    setSubmitError(null);
     const unit = availableUnits.find((u) => u.id === nextUnitId);
     if (unit) {
       setMonthlyRent(unit.baseRent);
@@ -160,6 +196,7 @@ function CheckInDialogBody({
   };
 
   const updateSlot = (index: number, patch: Partial<OccupantFormSlot>) => {
+    setSubmitError(null);
     setOccupants((prev) =>
       prev.map((slot, i) => (i === index ? { ...slot, ...patch } : slot))
     );
@@ -192,6 +229,7 @@ function CheckInDialogBody({
 
     const formattedOccupants: ContractOccupantInput[] = [];
     const usedCustomerIds = new Set<string>();
+    const usedIdentityNumbers = new Set<string>();
 
     for (let i = 0; i < occupants.length; i++) {
       const slot = occupants[i];
@@ -214,20 +252,25 @@ function CheckInDialogBody({
           isPrimary: i === 0,
         });
       } else {
-        if (
-          !slot.fullName.trim() ||
-          !slot.phoneNumber.trim() ||
-          !slot.identityNumber.trim()
-        ) {
+        const validationErr = validateNewOccupantSlot(slot, i);
+        if (validationErr) {
+          setSubmitError(validationErr);
+          return;
+        }
+
+        const cleanIdentity = slot.identityNumber.trim();
+        if (usedIdentityNumbers.has(cleanIdentity)) {
           setSubmitError(
-            `Penghuni ${i + 1}: Nama lengkap, nomor telepon, dan nomor identitas wajib diisi.`
+            `Penghuni ${i + 1}: Nomor KTP (NIK) tidak boleh sama dengan penghuni lain pada kontrak ini.`
           );
           return;
         }
+        usedIdentityNumbers.add(cleanIdentity);
+
         formattedOccupants.push({
           fullName: slot.fullName.trim(),
           phoneNumber: slot.phoneNumber.trim(),
-          identityNumber: slot.identityNumber.trim(),
+          identityNumber: cleanIdentity,
           email: slot.email.trim() || undefined,
           isPrimary: i === 0,
         });
@@ -348,66 +391,73 @@ function CheckInDialogBody({
         </div>
       </div>
 
-          {/* Form Dinamis N Penghuni */}
-          <div className="space-y-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5">
-            <p className="text-xs font-semibold tracking-wide text-[#475569] uppercase">
-              Data Penghuni ({occupants.length} Orang)
-            </p>
+      {/* Form Dinamis N Penghuni */}
+      <div className="space-y-3 rounded-xl border border-[#E2E8F0] bg-[#F8FAFC] p-3.5">
+        <p className="text-xs font-semibold tracking-wide text-[#475569] uppercase">
+          Data Penghuni ({occupants.length} Orang)
+        </p>
 
-            {occupants.map((slot, idx) => (
-              <div
-                key={idx}
-                className="space-y-2.5 rounded-lg border border-[#E2E8F0] bg-white p-3"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-[#0F172A]">
-                    Penghuni {idx + 1}{" "}
-                    {idx === 0 ? "(Utama)" : "(Tambahan)"}
-                  </span>
+        {occupants.map((slot, idx) => {
+          const phoneDigits = normalizePhoneDigits(slot.phoneNumber);
+          const phoneInvalid =
+            slot.phoneNumber.trim() !== "" &&
+            !PHONE_DIGITS_REGEX.test(phoneDigits);
+          const ktpInvalid =
+            slot.identityNumber.trim() !== "" &&
+            !KTP_DIGITS_REGEX.test(slot.identityNumber.trim());
 
-                  <div className="inline-flex rounded-md border border-[#E2E8F0] p-0.5 text-[11px]">
-                    <button
-                      type="button"
-                      onClick={() => updateSlot(idx, { mode: "EXISTING" })}
-                      className={`rounded px-2 py-0.5 font-medium ${
-                        slot.mode === "EXISTING"
-                          ? "bg-[#166534] text-white"
-                          : "text-[#64748B]"
+          return (
+            <div
+              key={idx}
+              className="space-y-2.5 rounded-lg border border-[#E2E8F0] bg-white p-3"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-[#0F172A]">
+                  Penghuni {idx + 1} {idx === 0 ? "(Utama)" : "(Tambahan)"}
+                </span>
+
+                <div className="inline-flex rounded-md border border-[#E2E8F0] p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => updateSlot(idx, { mode: "EXISTING" })}
+                    className={`rounded px-2 py-0.5 font-medium ${slot.mode === "EXISTING"
+                        ? "bg-[#166534] text-white"
+                        : "text-[#64748B]"
                       }`}
-                    >
-                      Pilih Terdaftar
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => updateSlot(idx, { mode: "NEW" })}
-                      className={`rounded px-2 py-0.5 font-medium ${
-                        slot.mode === "NEW"
-                          ? "bg-[#166534] text-white"
-                          : "text-[#64748B]"
-                      }`}
-                    >
-                      Input Baru
-                    </button>
-                  </div>
-                </div>
-
-                {slot.mode === "EXISTING" ? (
-                  <select
-                    value={slot.customerId}
-                    onChange={(e) =>
-                      updateSlot(idx, { customerId: e.target.value })
-                    }
-                    className="flex h-9 w-full rounded-lg border border-input bg-background px-2.5 text-sm outline-none"
                   >
-                    <option value="">-- Pilih Penghuni --</option>
-                    {customers.map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.fullName} ({c.customerCode})
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    Pilih Terdaftar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateSlot(idx, { mode: "NEW" })}
+                    className={`rounded px-2 py-0.5 font-medium ${slot.mode === "NEW"
+                        ? "bg-[#166534] text-white"
+                        : "text-[#64748B]"
+                      }`}
+                  >
+                    Input Baru
+                  </button>
+                </div>
+              </div>
+
+              {slot.mode === "EXISTING" ? (
+                <select
+                  value={slot.customerId}
+                  onChange={(e) =>
+                    updateSlot(idx, { customerId: e.target.value })
+                  }
+                  className="flex h-9 w-full rounded-lg border border-input bg-background px-2.5 text-sm outline-none"
+                >
+                  <option value="">-- Pilih Penghuni --</option>
+                  {customers.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.fullName} ({c.customerCode})
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div>
                     <Input
                       placeholder="Nama Lengkap *"
                       value={slot.fullName}
@@ -415,20 +465,51 @@ function CheckInDialogBody({
                         updateSlot(idx, { fullName: e.target.value })
                       }
                     />
+                  </div>
+
+                  <div>
                     <Input
-                      placeholder="No. Telepon *"
+                      type="tel"
+                      inputMode="tel"
+                      maxLength={16}
+                      placeholder="No. Telepon * (10–15 digit)"
                       value={slot.phoneNumber}
-                      onChange={(e) =>
-                        updateSlot(idx, { phoneNumber: e.target.value })
-                      }
+                      onChange={(e) => {
+                        const sanitized = e.target.value.replace(
+                          /[^0-9+\s-]/g,
+                          ""
+                        );
+                        updateSlot(idx, { phoneNumber: sanitized });
+                      }}
                     />
+                    {phoneInvalid && (
+                      <p className="mt-1 text-[11px] text-destructive">
+                        Harus 10–15 digit angka ({phoneDigits.length} digit).
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
                     <Input
-                      placeholder="No. KTP / Identitas *"
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={16}
+                      placeholder="No. KTP / NIK * (16 digit)"
                       value={slot.identityNumber}
-                      onChange={(e) =>
-                        updateSlot(idx, { identityNumber: e.target.value })
-                      }
+                      onChange={(e) => {
+                        const digitsOnly = e.target.value.replace(/\D/g, "");
+                        updateSlot(idx, { identityNumber: digitsOnly });
+                      }}
                     />
+                    {ktpInvalid && (
+                      <p className="mt-1 text-[11px] text-destructive">
+                        NIK KTP harus tepat 16 digit (
+                        {slot.identityNumber.length}/16).
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
                     <Input
                       type="email"
                       placeholder="Email (Opsional)"
@@ -438,78 +519,81 @@ function CheckInDialogBody({
                       }
                     />
                   </div>
-                )}
-              </div>
-            ))}
-          </div>
-
-          {/* Tanggal Kontrak */}
-          <div className="grid grid-cols-2 gap-3">
-            <div className="space-y-1.5">
-              <Label htmlFor="startDate">Tanggal Mulai Kontrak</Label>
-              <Input
-                id="startDate"
-                type="date"
-                value={startDate}
-                onChange={(e) => setStartDate(e.target.value)}
-                required
-              />
+                </div>
+              )}
             </div>
+          );
+        })}
+      </div>
 
-            <div className="space-y-1.5">
-              <Label htmlFor="endDate">Tanggal Selesai Kontrak</Label>
-              <Input
-                id="endDate"
-                type="date"
-                value={endDate}
-                onChange={(e) => setEndDate(e.target.value)}
-                required
-              />
-            </div>
-          </div>
+      {/* Tanggal Kontrak */}
+      <div className="grid grid-cols-2 gap-3">
+        <div className="space-y-1.5">
+          <Label htmlFor="startDate">Tanggal Mulai Kontrak</Label>
+          <Input
+            id="startDate"
+            type="date"
+            value={startDate}
+            onChange={(e) => setStartDate(e.target.value)}
+            required
+          />
+        </div>
 
-          {/* Nominal Sewa & Deposit */}
-          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <div className="space-y-1.5">
-              <Label htmlFor="monthlyRent">
-                {getRentLabel(effectiveFrequency)}
-              </Label>
-              <Input
-                id="monthlyRent"
-                type="number"
-                min={0}
-                value={monthlyRent}
-                onChange={(e) => setMonthlyRent(Number(e.target.value) || 0)}
-                required
-              />
-            </div>
+        <div className="space-y-1.5">
+          <Label htmlFor="endDate">Tanggal Selesai Kontrak</Label>
+          <Input
+            id="endDate"
+            type="date"
+            min={startDate}
+            value={endDate}
+            onChange={(e) => setEndDate(e.target.value)}
+            required
+          />
+        </div>
+      </div>
 
-            <div className="space-y-1.5">
-              <Label htmlFor="depositAmount">Deposit (Rp)</Label>
-              <Input
-                id="depositAmount"
-                type="number"
-                min={0}
-                value={depositAmount}
-                onChange={(e) => setDepositAmount(Number(e.target.value) || 0)}
-              />
-            </div>
-          </div>
+      {/* Nominal Sewa & Deposit */}
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <div className="space-y-1.5">
+          <Label htmlFor="monthlyRent">
+            {getRentLabel(effectiveFrequency)}
+          </Label>
+          <Input
+            id="monthlyRent"
+            type="number"
+            min={0}
+            value={monthlyRent}
+            onChange={(e) => setMonthlyRent(Number(e.target.value) || 0)}
+            required
+          />
+        </div>
 
-          <DialogFooter>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={onClose}
-              disabled={isSubmitting}
-            >
-              Batal
-            </Button>
-            <Button type="submit" disabled={isSubmitting}>
-              {isSubmitting ? "Menyimpan..." : "Terbitkan Kontrak"}
-            </Button>
-          </DialogFooter>
-        </form>
+        <div className="space-y-1.5">
+          <Label htmlFor="depositAmount">Deposit (Rp)</Label>
+          <Input
+            id="depositAmount"
+            type="number"
+            min={0}
+            value={depositAmount}
+            onChange={(e) => setDepositAmount(Number(e.target.value) || 0)}
+          />
+        </div>
+      </div>
+
+      <DialogFooter>
+        <Button
+          type="button"
+          variant="outline"
+          onClick={onClose}
+          disabled={isSubmitting}
+        >
+          Batal
+        </Button>
+        <Button type="submit" disabled={isSubmitting}>
+          {isSubmitting ? "Menyimpan..." : "Terbitkan Kontrak"}
+        </Button>
+      </DialogFooter>
+    </form>
   );
 }
 
@@ -535,10 +619,7 @@ export function CheckInDialog({
         </DialogHeader>
 
         {open && (
-          <CheckInDialogBody
-            {...rest}
-            onClose={() => onOpenChange(false)}
-          />
+          <CheckInDialogBody {...rest} onClose={() => onOpenChange(false)} />
         )}
       </DialogContent>
     </Dialog>

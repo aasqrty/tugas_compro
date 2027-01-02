@@ -326,10 +326,13 @@ func (h *StaffRequestHandler) Delete(c fiber.Ctx) error {
 	var meta struct {
 		PropertyID  int64  `db:"PropertyId"`
 		RequestedBy int64  `db:"RequestedBy"`
+		EntityType  string `db:"EntityType"`
+		ActionType  string `db:"ActionType"`
+		Summary     string `db:"Summary"`
 		Status      string `db:"Status"`
 	}
 	if err := h.DB.Get(&meta, `
-		SELECT PropertyId, RequestedBy, Status
+		SELECT PropertyId, RequestedBy, EntityType, ActionType, Summary, Status
 		FROM dbo.StaffRequest
 		WHERE RequestId = @p1 AND TenantId = @p2
 	`, id, tenantID); err != nil {
@@ -341,18 +344,32 @@ func (h *StaffRequestHandler) Delete(c fiber.Ctx) error {
 		if !ok || meta.PropertyID != assignedID || meta.RequestedBy != userID {
 			return models.SendError(c, fiber.StatusForbidden, "FORBIDDEN", "Anda hanya dapat menghapus request milik Anda sendiri")
 		}
+		if meta.Status != "PENDING" {
+			return models.SendError(c, fiber.StatusConflict, "ALREADY_PROCESSED", "Request yang sudah disetujui atau ditolak Admin tidak dapat dihapus")
+		}
 	}
 
-	if meta.Status != "PENDING" {
-		return models.SendError(c, fiber.StatusConflict, "ALREADY_PROCESSED", "Request yang sudah disetujui atau ditolak Admin tidak dapat dihapus")
-	}
-
-	if _, err := h.DB.Exec(`DELETE FROM dbo.StaffRequest WHERE RequestId = @p1 AND TenantId = @p2 AND Status = 'PENDING'`, id, tenantID); err != nil {
+	res, err := h.DB.Exec(`
+		DELETE FROM dbo.StaffRequest
+		WHERE RequestId = @p1 AND TenantId = @p2
+	`, id, tenantID)
+	if err != nil {
 		log.Println("SQL ERROR StaffRequest.Delete:", err)
 		return models.SendError(c, fiber.StatusInternalServerError, "DB_ERROR", "Gagal menghapus request")
 	}
+	if rows, _ := res.RowsAffected(); rows == 0 {
+		return models.SendError(c, fiber.StatusNotFound, "NOT_FOUND", "Request tidak ditemukan")
+	}
 
-	return models.SendSuccess(c, fiber.StatusOK, "Request berhasil dibatalkan dan dihapus", nil, nil)
+	LogAudit(h.DB, tenantID, &userID, "StaffRequest", &id, "HARD_DELETE", fiber.Map{
+		"propertyId": meta.PropertyID,
+		"entityType": meta.EntityType,
+		"actionType": meta.ActionType,
+		"summary":    meta.Summary,
+		"status":     meta.Status,
+	}, nil, c.IP())
+
+	return models.SendSuccess(c, fiber.StatusOK, "Riwayat pengajuan staff berhasil dihapus permanen", nil, nil)
 }
 
 func (h *StaffRequestHandler) Review(c fiber.Ctx) error {

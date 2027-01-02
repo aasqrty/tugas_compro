@@ -1,10 +1,21 @@
 import { useMemo, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { History, Plus } from "lucide-react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { Ban, History, Plus, Trash2 } from "lucide-react";
 import { StatusBadge } from "@/components/shared/StatusBadge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import {
   Dialog,
   DialogContent,
@@ -64,16 +75,30 @@ interface BuildingOption {
 
 interface UnitOption {
   id: string;
-  buildingId?: string | null;
+  buildingId?: string | number | null;
   unitCode: string;
   unitName?: string;
   name?: string;
 }
 
 type FacilityWithRefs = FacilityItem & {
-  unitId?: string | null;
-  buildingId?: string | null;
+  unitId?: string | number | null;
+  buildingId?: string | number | null;
 };
+
+function normalizeRefId(val?: string | number | null): string {
+  const s = String(val ?? "").trim();
+  return !s || s === "0" ? "" : s;
+}
+
+function isDeletableMaintenanceStatus(status?: string): boolean {
+  const upper = (status ?? "").trim().toUpperCase();
+  return upper === "RESOLVED" || upper === "CLOSED" || upper === "CANCELLED";
+}
+
+function isCancelledMaintenanceStatus(status?: string): boolean {
+  return (status ?? "").trim().toUpperCase() === "CANCELLED";
+}
 
 function buildSyntheticMaintenanceRow(
   req: StaffRequestItem,
@@ -141,6 +166,30 @@ export default function MaintenancePage() {
   );
   const { createMutation, statusMutation } = useMaintenanceMutations();
 
+  const cancelMaintenanceMutation = useMutation({
+    mutationFn: async ({ id, reason }: { id: string; reason: string }) => {
+      await apiClient.post(`/maintenances/${id}/cancel`, { reason });
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["maintenance"] });
+      void queryClient.invalidateQueries({ queryKey: ["facilities"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      void queryClient.invalidateQueries({ queryKey: ["trash-dependencies"] });
+    },
+  });
+
+  const deleteMaintenanceMutation = useMutation({
+    mutationFn: async (requestId: string) => {
+      await apiClient.delete(`/maintenance/${requestId}`);
+    },
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ["maintenance"] });
+      void queryClient.invalidateQueries({ queryKey: ["facilities"] });
+      void queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+      void queryClient.invalidateQueries({ queryKey: ["trash-dependencies"] });
+    },
+  });
+
   const { data: properties = [] } = useQuery<PropertyOption[]>({
     queryKey: ["properties"],
     queryFn: async () => {
@@ -173,6 +222,13 @@ export default function MaintenancePage() {
   const [isSubmittingRequest, setIsSubmittingRequest] = useState(false);
   const [historyItem, setHistoryItem] =
     useState<MaintenanceRequestItem | null>(null);
+  const [deletingTicket, setDeletingTicket] =
+    useState<MaintenanceRequestItem | null>(null);
+
+  const [cancellingTicket, setCancellingTicket] =
+    useState<MaintenanceRequestItem | null>(null);
+  const [cancelReason, setCancelReason] = useState("");
+  const [cancelModalError, setCancelModalError] = useState<string | null>(null);
 
   const formPropertyId = isAdmin
     ? selectedPropertyId ||
@@ -181,7 +237,9 @@ export default function MaintenancePage() {
 
   const { data: facilities = [] } = useFacilities(formPropertyId);
 
-  const { data: buildings = [] } = useQuery<BuildingOption[]>({
+  const { data: buildings = [], isFetching: isBuildingsFetching } = useQuery<
+    BuildingOption[]
+  >({
     queryKey: ["buildings", formPropertyId],
     queryFn: async () => {
       const res = await apiClient.get<ApiSuccess<unknown>>(
@@ -191,10 +249,13 @@ export default function MaintenancePage() {
       return unwrapApiList<BuildingOption>(unwrapApiData(res));
     },
     enabled: Boolean(formPropertyId),
-    staleTime: 60 * 1000,
+    staleTime: 0,
+    refetchOnMount: "always",
   });
 
-  const { data: units = [] } = useQuery<UnitOption[]>({
+  const { data: units = [], isFetching: isUnitsFetching } = useQuery<
+    UnitOption[]
+  >({
     queryKey: ["units", formPropertyId],
     queryFn: async () => {
       const res = await apiClient.get<ApiSuccess<unknown>>(
@@ -204,15 +265,21 @@ export default function MaintenancePage() {
       return unwrapApiList<UnitOption>(unwrapApiData(res));
     },
     enabled: Boolean(formPropertyId),
-    staleTime: 60 * 1000,
+    staleTime: 0,
+    refetchOnMount: "always",
   });
+
+  const activeBuildingIds = useMemo(
+    () => new Set(buildings.map((b) => normalizeRefId(b.id)).filter(Boolean)),
+    [buildings]
+  );
 
   // Peta bantu untuk mencocokkan fasilitas ke unit & gedung
   const unitLookup = useMemo(() => {
     const byId = new Map<string, UnitOption>();
     const byCode = new Map<string, UnitOption>();
     for (const u of units) {
-      byId.set(String(u.id), u);
+      byId.set(normalizeRefId(u.id), u);
       if (u.unitCode) {
         byCode.set(u.unitCode.trim().toLowerCase(), u);
       }
@@ -223,18 +290,19 @@ export default function MaintenancePage() {
   const enrichedFacilities = useMemo(() => {
     return facilities.map((raw) => {
       const f = raw as FacilityWithRefs;
-      const rawUnitId = f.unitId ? String(f.unitId) : "";
+      const rawUnitId = normalizeRefId(f.unitId);
       const matchedUnit =
         (rawUnitId ? unitLookup.byId.get(rawUnitId) : undefined) ??
         (f.unitCode
           ? unitLookup.byCode.get(f.unitCode.trim().toLowerCase())
           : undefined);
       const resolvedUnitId =
-        rawUnitId || (matchedUnit ? String(matchedUnit.id) : "");
-      const resolvedBuildingId = f.buildingId
-        ? String(f.buildingId)
-        : matchedUnit?.buildingId
-          ? String(matchedUnit.buildingId)
+        rawUnitId || (matchedUnit ? normalizeRefId(matchedUnit.id) : "");
+      const rawBuildingId =
+        normalizeRefId(f.buildingId) || normalizeRefId(matchedUnit?.buildingId);
+      const resolvedBuildingId =
+        rawBuildingId && activeBuildingIds.has(rawBuildingId)
+          ? rawBuildingId
           : "";
       return {
         facility: raw,
@@ -243,24 +311,29 @@ export default function MaintenancePage() {
         isGeneral: !resolvedUnitId && !raw.unitCode,
       };
     });
-  }, [facilities, unitLookup]);
+  }, [facilities, unitLookup, activeBuildingIds]);
 
   const hasUnassignedLocation = useMemo(
     () =>
-      units.some((u) => !u.buildingId) ||
-      enrichedFacilities.some((item) => !item.buildingId),
-    [units, enrichedFacilities]
+      units.some((u) => {
+        const bId = normalizeRefId(u.buildingId);
+        return !bId || !activeBuildingIds.has(bId);
+      }) || enrichedFacilities.some((item) => !item.buildingId),
+    [units, activeBuildingIds, enrichedFacilities]
   );
 
   const filteredUnits = useMemo(() => {
     if (selectedBuildingId === "ALL") return units;
     if (selectedBuildingId === "NONE") {
-      return units.filter((u) => !u.buildingId);
+      return units.filter((u) => {
+        const bId = normalizeRefId(u.buildingId);
+        return !bId || !activeBuildingIds.has(bId);
+      });
     }
     return units.filter(
-      (u) => String(u.buildingId ?? "") === selectedBuildingId
+      (u) => normalizeRefId(u.buildingId) === selectedBuildingId
     );
-  }, [units, selectedBuildingId]);
+  }, [units, selectedBuildingId, activeBuildingIds]);
 
   const filteredFacilities = useMemo(() => {
     return enrichedFacilities.filter((item) => {
@@ -286,14 +359,14 @@ export default function MaintenancePage() {
     const pendingRows =
       page === 1
         ? pendingCreateRequests.map((req) =>
-            buildSyntheticMaintenanceRow(req, "CREATE_PENDING", facilities)
-          )
+          buildSyntheticMaintenanceRow(req, "CREATE_PENDING", facilities)
+        )
         : [];
     const rejectedRows =
       page === 1
         ? rejectedCreateRequests.map((req) =>
-            buildSyntheticMaintenanceRow(req, "CREATE_REJECTED", facilities)
-          )
+          buildSyntheticMaintenanceRow(req, "CREATE_REJECTED", facilities)
+        )
         : [];
     const mappedExisting = requests.map<MaintenanceTableRow>((row) => {
       const matched = pendingTargetRequests.find((r) => {
@@ -345,8 +418,21 @@ export default function MaintenancePage() {
 
   const handleOpenCreateChange = (nextOpen: boolean) => {
     setOpenCreate(nextOpen);
-    if (!nextOpen) {
+    if (nextOpen) {
+      void queryClient.invalidateQueries({ queryKey: ["buildings"] });
+      void queryClient.invalidateQueries({ queryKey: ["units"] });
+      void queryClient.invalidateQueries({ queryKey: ["facilities"] });
+    } else {
       resetCreateForm();
+    }
+  };
+
+  const handleCancelModalChange = (nextOpen: boolean) => {
+    if (!nextOpen && cancelMaintenanceMutation.isPending) return;
+    if (!nextOpen) {
+      setCancellingTicket(null);
+      setCancelReason("");
+      setCancelModalError(null);
     }
   };
 
@@ -483,6 +569,39 @@ export default function MaintenancePage() {
     }
   };
 
+  const handleConfirmCancel = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!cancellingTicket || cancelMaintenanceMutation.isPending) return;
+
+    const cleanReason = cancelReason.trim();
+    if (cleanReason.length < 3) {
+      setCancelModalError("Alasan pembatalan wajib diisi minimal 3 karakter.");
+      return;
+    }
+
+    try {
+      setCancelModalError(null);
+      setErrorBanner(null);
+      setRequestNotice(null);
+      await cancelMaintenanceMutation.mutateAsync({
+        id: cancellingTicket.id,
+        reason: cleanReason,
+      });
+      setRequestNotice(
+        `Tiket pemeliharaan ${cancellingTicket.requestNumber} berhasil dibatalkan (CANCELLED).`
+      );
+      setCancellingTicket(null);
+      setCancelReason("");
+    } catch (err) {
+      const msg =
+        err instanceof Error
+          ? err.message
+          : "Gagal membatalkan tiket pemeliharaan.";
+      setCancelModalError(msg);
+      setErrorBanner(msg);
+    }
+  };
+
   const columns: ColumnDef<MaintenanceTableRow>[] = [
     {
       key: "number",
@@ -506,7 +625,15 @@ export default function MaintenancePage() {
       header: "Pekerjaan Pemeliharaan",
       render: (row) => (
         <div>
-          <p className="font-medium">{row.title}</p>
+          <p
+            className={
+              isCancelledMaintenanceStatus(row.status)
+                ? "font-medium text-muted-foreground line-through"
+                : "font-medium"
+            }
+          >
+            {row.title}
+          </p>
           <p className="text-xs text-muted-foreground">
             Dilaporkan: {formatDateID(row.reportedDate)}
             {row.completedDate
@@ -534,9 +661,11 @@ export default function MaintenancePage() {
         }
 
         const hasTargetPending = row._requestMeta?.variant === "TARGET_PENDING";
+        const isActiveTicket =
+          row.status === "SUBMITTED" || row.status === "IN_PROGRESS";
 
         return (
-          <div className="flex justify-end gap-1.5">
+          <div className="flex flex-wrap justify-end gap-1.5">
             {hasTargetPending ? (
               <Button size="sm" variant="outline" disabled>
                 Menunggu Review
@@ -574,6 +703,24 @@ export default function MaintenancePage() {
                     {isAdmin ? "Selesai (RESOLVED)" : "Ajukan Selesai"}
                   </Button>
                 )}
+                {isAdmin && isActiveTicket && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                    disabled={isUpdatingStatus || cancelMaintenanceMutation.isPending}
+                    onClick={() => {
+                      setErrorBanner(null);
+                      setRequestNotice(null);
+                      setCancelModalError(null);
+                      setCancelReason("");
+                      setCancellingTicket(row);
+                    }}
+                  >
+                    <Ban className="mr-1.5 h-3.5 w-3.5" />
+                    Batalkan
+                  </Button>
+                )}
               </>
             )}
             <Button
@@ -584,6 +731,22 @@ export default function MaintenancePage() {
             >
               <History className="h-3.5 w-3.5" />
             </Button>
+            {isAdmin && isDeletableMaintenanceStatus(row.status) && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                disabled={deleteMaintenanceMutation.isPending}
+                onClick={() => {
+                  setErrorBanner(null);
+                  setRequestNotice(null);
+                  setDeletingTicket(row);
+                }}
+              >
+                <Trash2 className="mr-1.5 h-3.5 w-3.5" />
+                Hapus
+              </Button>
+            )}
           </div>
         );
       },
@@ -681,12 +844,18 @@ export default function MaintenancePage() {
         data={displayRequests}
         keyExtractor={(row) => row.id}
         isLoading={isLoading || isRequestsLoading}
-        rowClassName={(row) =>
-          row._requestMeta?.variant === "CREATE_PENDING" ||
+        rowClassName={(row) => {
+          if (
+            row._requestMeta?.variant === "CREATE_PENDING" ||
             row._requestMeta?.variant === "TARGET_PENDING"
-            ? "bg-amber-50/40"
-            : undefined
-        }
+          ) {
+            return "bg-amber-50/40";
+          }
+          if (isCancelledMaintenanceStatus(row.status)) {
+            return "bg-slate-50/70 opacity-75";
+          }
+          return undefined;
+        }}
         emptyMessage="Belum ada permintaan pemeliharaan."
         pagination={{
           page: maintenancePage?.page ?? page,
@@ -751,13 +920,16 @@ export default function MaintenancePage() {
                 id="maint-building"
                 value={selectedBuildingId}
                 onChange={(e) => handleBuildingChange(e.target.value)}
-                className="flex h-8 w-full rounded-lg border border-input bg-background px-2.5 text-sm"
+                disabled={isBuildingsFetching}
+                className="flex h-8 w-full rounded-lg border border-input bg-background px-2.5 text-sm disabled:opacity-60"
               >
-                <option value="ALL">Semua Gedung</option>
+                <option value="ALL">
+                  {isBuildingsFetching ? "Memuat gedung..." : "Semua Gedung"}
+                </option>
                 {buildings.map((b) => {
                   const label = b.buildingName || b.name || `Gedung #${b.id}`;
                   return (
-                    <option key={b.id} value={String(b.id)}>
+                    <option key={b.id} value={normalizeRefId(b.id)}>
                       {b.buildingCode ? `${b.buildingCode} — ${label}` : label}
                     </option>
                   );
@@ -774,9 +946,14 @@ export default function MaintenancePage() {
                 id="maint-unit"
                 value={selectedUnitId}
                 onChange={(e) => handleUnitChange(e.target.value)}
-                className="flex h-8 w-full rounded-lg border border-input bg-background px-2.5 text-sm"
+                disabled={isUnitsFetching}
+                className="flex h-8 w-full rounded-lg border border-input bg-background px-2.5 text-sm disabled:opacity-60"
               >
-                <option value="ALL">Semua Ruangan</option>
+                <option value="ALL">
+                  {isUnitsFetching
+                    ? "Memuat ruangan..."
+                    : `Semua Ruangan (${filteredUnits.length} tersedia)`}
+                </option>
                 {(selectedBuildingId === "ALL" ||
                   selectedBuildingId === "NONE") && (
                     <option value="GENERAL">
@@ -786,7 +963,7 @@ export default function MaintenancePage() {
                 {filteredUnits.map((u) => {
                   const extra = u.unitName || u.name;
                   return (
-                    <option key={u.id} value={String(u.id)}>
+                    <option key={u.id} value={normalizeRefId(u.id)}>
                       Unit {u.unitCode}
                       {extra && extra !== u.unitCode ? ` — ${extra}` : ""}
                     </option>
@@ -858,6 +1035,71 @@ export default function MaintenancePage() {
         </DialogContent>
       </Dialog>
 
+      {/* Modal Konfirmasi Batalkan Tiket */}
+      <Dialog
+        open={Boolean(cancellingTicket)}
+        onOpenChange={handleCancelModalChange}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              Batalkan Tiket {cancellingTicket?.requestNumber}?
+            </DialogTitle>
+            <DialogDescription>
+              Tiket{" "}
+              <strong>
+                {cancellingTicket?.title} ({cancellingTicket?.facilityName})
+              </strong>{" "}
+              akan ditandai sebagai <strong>CANCELLED</strong> dan dicatat ke
+              riwayat status. Setelah dibatalkan, tiket juga dapat dihapus
+              permanen bila diperlukan.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleConfirmCancel} className="space-y-3.5">
+            {cancelModalError && (
+              <div className="rounded-lg border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                {cancelModalError}
+              </div>
+            )}
+            <div className="space-y-1">
+              <Label htmlFor="cancelMaintenanceReason">
+                Alasan Pembatalan (Wajib)
+              </Label>
+              <Textarea
+                id="cancelMaintenanceReason"
+                rows={3}
+                placeholder="Contoh: Salah pilih unit/fasilitas, tiket duplikat, atau laporan dibatalkan..."
+                value={cancelReason}
+                onChange={(e) => {
+                  setCancelReason(e.target.value);
+                  setCancelModalError(null);
+                }}
+                required
+              />
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => handleCancelModalChange(false)}
+                disabled={cancelMaintenanceMutation.isPending}
+              >
+                Batal
+              </Button>
+              <Button
+                type="submit"
+                variant="destructive"
+                disabled={cancelMaintenanceMutation.isPending}
+              >
+                {cancelMaintenanceMutation.isPending
+                  ? "Memproses..."
+                  : "Konfirmasi Batalkan"}
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
       {/* Modal Linimasa Riwayat Status */}
       <Dialog
         open={Boolean(activeHistoryItem)}
@@ -890,6 +1132,62 @@ export default function MaintenancePage() {
           </div>
         </DialogContent>
       </Dialog>
+
+      {/* Konfirmasi Hapus Tiket Pemeliharaan */}
+      <AlertDialog
+        open={Boolean(deletingTicket)}
+        onOpenChange={(open) => {
+          if (!open && !deleteMaintenanceMutation.isPending) {
+            setDeletingTicket(null);
+          }
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              Hapus Permanen Tiket {deletingTicket?.requestNumber}?
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              Tindakan ini tidak dapat dibatalkan. Tiket pemeliharaan{" "}
+              <strong>{deletingTicket?.requestNumber}</strong> beserta linimasa
+              riwayat statusnya akan dihapus permanen dari database.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={deleteMaintenanceMutation.isPending}>
+              Batal
+            </AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={deleteMaintenanceMutation.isPending}
+              onClick={async () => {
+                if (!deletingTicket || deleteMaintenanceMutation.isPending)
+                  return;
+                const target = deletingTicket;
+                try {
+                  setErrorBanner(null);
+                  await deleteMaintenanceMutation.mutateAsync(target.id);
+                  setRequestNotice(
+                    `Tiket pemeliharaan ${target.requestNumber} berhasil dihapus secara permanen.`
+                  );
+                  setDeletingTicket(null);
+                } catch (err) {
+                  setErrorBanner(
+                    err instanceof Error
+                      ? err.message
+                      : "Gagal menghapus tiket pemeliharaan."
+                  );
+                  setDeletingTicket(null);
+                }
+              }}
+            >
+              {deleteMaintenanceMutation.isPending
+                ? "Menghapus..."
+                : "Ya, Hapus Permanen"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
       <DeleteStaffRequestDialog
         request={deletingRequest}
